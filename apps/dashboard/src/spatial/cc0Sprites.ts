@@ -57,6 +57,10 @@ export function loadCC0Sprites(): Promise<CC0SpriteAtlas> {
         atlas[res.value[0]] = res.value[1];
       }
     }
+    // Never permanently cache an empty atlas on transient network/restart failure
+    if (Object.keys(atlas).length === 0) {
+      cachedAtlasPromise = null;
+    }
     return atlas;
   });
 

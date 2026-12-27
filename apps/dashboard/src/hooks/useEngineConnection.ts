@@ -39,9 +39,21 @@ interface BootstrapResponse {
 export function useEngineConnection() {
   const [status, setStatus] = useState<ConnectionStatus>('connecting');
   const [roomsMap, setRoomsMap] = useState<Record<string, RoomState>>({});
+  const roomsMapRef = useRef<Record<string, RoomState>>({});
+  roomsMapRef.current = roomsMap;
   const [engineInstanceId, setEngineInstanceId] = useState<string | null>(null);
-  const [lastError, setLastError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ id: number; message: string } | null>(null);
+  const errorIdRef = useRef(0);
   const [reconnectCount, setReconnectCount] = useState(0);
+
+  const reportError = useCallback((message: string) => {
+    errorIdRef.current += 1;
+    setErrorState({ id: errorIdRef.current, message });
+  }, []);
+
+  const clearError = useCallback(() => {
+    setErrorState(null);
+  }, []);
 
   const wsRef = useRef<WebSocket | null>(null);
   const reqCounterRef = useRef(0);
@@ -54,7 +66,7 @@ export function useEngineConnection() {
   const sendCommand = useCallback((cmd: CommandWithoutEnvelope): string | null => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setLastError('Engine WebSocket is not connected');
+      reportError('Engine WebSocket is not connected');
       return null;
     }
     reqCounterRef.current += 1;
@@ -66,7 +78,7 @@ export function useEngineConnection() {
     } as ClientCommand;
     ws.send(JSON.stringify(full));
     return requestId;
-  }, []);
+  }, [reportError]);
 
   const registerTerminalHandlers = useCallback(
     (roomId: string, handlers: TerminalEventHandlers): (() => void) => {
@@ -106,7 +118,7 @@ export function useEngineConnection() {
       } catch (err) {
         if (disposedRef.current) return;
         setStatus('disconnected');
-        setLastError(err instanceof Error ? err.message : 'Failed to bootstrap session');
+        reportError(err instanceof Error ? err.message : 'Failed to bootstrap session');
         scheduleReconnect();
         return;
       }
@@ -126,7 +138,7 @@ export function useEngineConnection() {
         const wasReconnect = attempt > 0;
         attempt = 0;
         setStatus('connected');
-        setLastError(null);
+        clearError();
         if (wasReconnect) {
           setReconnectCount((c) => c + 1);
         }
@@ -182,22 +194,21 @@ export function useEngineConnection() {
               return;
             }
             lastSequenceRef.current = msg.sequence;
-            let needsResync = false;
-            setRoomsMap((prev) => {
-              const current = prev[msg.roomId];
-              if (!current || current.version !== msg.payload.baseVersion) {
-                needsResync = true;
-                return prev;
-              }
-              try {
-                const updated = applyRoomPatch(current, msg.payload);
-                return { ...prev, [msg.roomId]: updated };
-              } catch {
-                needsResync = true;
-                return prev;
-              }
-            });
-            if (needsResync) {
+            const current = roomsMapRef.current[msg.roomId];
+            if (!current || current.version !== msg.payload.baseVersion) {
+              sendCommand({
+                type: 'engine.resync',
+                payload: { lastSequence: lastSequenceRef.current },
+              });
+              break;
+            }
+            try {
+              const updated = applyRoomPatch(current, msg.payload);
+              setRoomsMap((prev) => ({
+                ...prev,
+                [msg.roomId]: updated,
+              }));
+            } catch {
               sendCommand({
                 type: 'engine.resync',
                 payload: { lastSequence: lastSequenceRef.current },
@@ -209,7 +220,7 @@ export function useEngineConnection() {
           case 'command.result': {
             lastSequenceRef.current = msg.sequence;
             if (!msg.payload.ok) {
-              setLastError(`${msg.payload.code}: ${msg.payload.message}`);
+              reportError(`${msg.payload.code}: ${msg.payload.message}`);
             }
             break;
           }
@@ -271,7 +282,7 @@ export function useEngineConnection() {
         wsRef.current = null;
       }
     };
-  }, [sendCommand]);
+  }, [sendCommand, reportError, clearError]);
 
   const rooms = Object.values(roomsMap).sort((a, b) =>
     a.roomId.localeCompare(b.roomId),
@@ -282,8 +293,10 @@ export function useEngineConnection() {
     rooms,
     roomsMap,
     engineInstanceId,
-    lastError,
-    clearError: () => setLastError(null),
+    lastError: errorState?.message ?? null,
+    lastErrorId: errorState?.id ?? 0,
+    clearError,
+    reportError,
     reconnectCount,
     sendCommand,
     registerTerminalHandlers,

@@ -2783,6 +2783,7 @@ export function SpatialOfficeCanvas({
     visualStyle === 'cc0' && cc0Ready ? cc0AtlasRef.current : null;
 
   useEffect(() => {
+    if (cc0Ready) return;
     let alive = true;
     void loadCC0Sprites().then((atlas) => {
       if (!alive) return;
@@ -2794,7 +2795,7 @@ export function SpatialOfficeCanvas({
     return () => {
       alive = false;
     };
-  }, []);
+  }, [cc0Ready, connectionStatus]);
 
   const toggleVisualStyle = useCallback(() => {
     setVisualStyle((prev) => {
@@ -3190,12 +3191,12 @@ export function SpatialOfficeCanvas({
 
     const resizeObserver = new ResizeObserver(() => {
       if (!appRef.current || !hostRef.current) return;
+      const w = hostRef.current.clientWidth;
+      const h = hostRef.current.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      cancelCameraAnim();
       appRef.current.resize();
-      const next = computeDefaultCamera(
-        layoutRef.current,
-        hostRef.current.clientWidth,
-        hostRef.current.clientHeight,
-      );
+      const next = computeDefaultCamera(layoutRef.current, w, h);
       cameraRef.current = next;
       setCamera(next);
       syncWorldTransform(next);
@@ -3312,15 +3313,24 @@ export function SpatialOfficeCanvas({
         container.addChild(signContainer);
 
         const floorKeyForClick = plan.key;
-        let signDownPos: { x: number; y: number } | null = null;
+        let signDown: { pointerId: number; x: number; y: number } | null = null;
         signContainer.on('pointerdown', (e) => {
-          signDownPos = { x: e.global.x, y: e.global.y };
+          if (activePointersRef.current.size > 1 || gestureSuppressedClickRef.current) {
+            signDown = null;
+            return;
+          }
+          signDown = { pointerId: e.pointerId, x: e.global.x, y: e.global.y };
         });
         signContainer.on('pointerup', (e) => {
-          if (!signDownPos) return;
-          const dist = Math.hypot(e.global.x - signDownPos.x, e.global.y - signDownPos.y);
-          signDownPos = null;
-          if (dist < 8 && onSelectFloorRef.current) {
+          if (!signDown || signDown.pointerId !== e.pointerId) return;
+          const dist = Math.hypot(e.global.x - signDown.x, e.global.y - signDown.y);
+          signDown = null;
+          if (
+            dist < 8 &&
+            !gestureSuppressedClickRef.current &&
+            activePointersRef.current.size <= 1 &&
+            onSelectFloorRef.current
+          ) {
             onSelectFloorRef.current(floorKeyForClick);
           }
         });
@@ -3527,17 +3537,25 @@ export function SpatialOfficeCanvas({
           labelContainer.addChild(labelBg, nameText, statusText, subText);
           flEntry.container.addChild(container, labelContainer);
 
-          let downPos: { x: number; y: number } | null = null;
+          let downState: { pointerId: number; x: number; y: number } | null = null;
           const roomIdForClick = room.roomId;
           const bindClick = (target: Container) => {
             target.on('pointerdown', (e) => {
-              downPos = { x: e.global.x, y: e.global.y };
+              if (activePointersRef.current.size > 1 || gestureSuppressedClickRef.current) {
+                downState = null;
+                return;
+              }
+              downState = { pointerId: e.pointerId, x: e.global.x, y: e.global.y };
             });
             target.on('pointerup', (e) => {
-              if (!downPos) return;
-              const dist = Math.hypot(e.global.x - downPos.x, e.global.y - downPos.y);
-              downPos = null;
-              if (dist < 8) {
+              if (!downState || downState.pointerId !== e.pointerId) return;
+              const dist = Math.hypot(e.global.x - downState.x, e.global.y - downState.y);
+              downState = null;
+              if (
+                dist < 8 &&
+                !gestureSuppressedClickRef.current &&
+                activePointersRef.current.size <= 1
+              ) {
                 onSelectRoomRef.current(roomIdForClick);
               }
             });
@@ -3841,7 +3859,10 @@ export function SpatialOfficeCanvas({
   }, [selectedRoomId, rendererReady, focusRoom]);
 
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const gestureSuppressedClickRef = useRef(false);
   const pinchStateRef = useRef<{
+    id0: number;
+    id1: number;
     dist: number;
     midX: number;
     midY: number;
@@ -3857,6 +3878,30 @@ export function SpatialOfficeCanvas({
     origPanY: number;
   }>({ active: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0 });
 
+  const anchorPinchFromPointers = useCallback(() => {
+    const entries = Array.from(activePointersRef.current.entries());
+    if (entries.length < 2) {
+      pinchStateRef.current = null;
+      return;
+    }
+    const [id0, p0] = entries[0]!;
+    const [id1, p1] = entries[1]!;
+    const rect = hostRef.current?.getBoundingClientRect();
+    const dist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+    const midX = (p0.x + p1.x) / 2 - (rect?.left ?? 0);
+    const midY = (p0.y + p1.y) / 2 - (rect?.top ?? 0);
+    pinchStateRef.current = {
+      id0,
+      id1,
+      dist,
+      midX,
+      midY,
+      zoom: cameraRef.current.zoom,
+      panX: cameraRef.current.panX,
+      panY: cameraRef.current.panY,
+    };
+  }, []);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     cancelCameraAnim();
@@ -3864,6 +3909,7 @@ export function SpatialOfficeCanvas({
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (pointers.size === 1) {
+      gestureSuppressedClickRef.current = false;
       pinchStateRef.current = null;
       dragStateRef.current = {
         active: true,
@@ -3872,95 +3918,121 @@ export function SpatialOfficeCanvas({
         origPanX: cameraRef.current.panX,
         origPanY: cameraRef.current.panY,
       };
-    } else if (pointers.size === 2) {
+    } else if (pointers.size >= 2) {
+      gestureSuppressedClickRef.current = true;
       dragStateRef.current.active = false;
-      const pts = Array.from(pointers.values());
-      const p0 = pts[0]!;
-      const p1 = pts[1]!;
-      const rect = hostRef.current?.getBoundingClientRect();
-      const dist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
-      const midX = (p0.x + p1.x) / 2 - (rect?.left ?? 0);
-      const midY = (p0.y + p1.y) / 2 - (rect?.top ?? 0);
-      pinchStateRef.current = {
-        dist,
-        midX,
-        midY,
-        zoom: cameraRef.current.zoom,
-        panX: cameraRef.current.panX,
-        panY: cameraRef.current.panY,
-      };
+      anchorPinchFromPointers();
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const pointers = activePointersRef.current;
-    if (!pointers.has(e.pointerId)) return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  // Global window pointermove/up/cancel while dragging or pinching so dragging across toolbars/edges never snaps
+  useEffect(() => {
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (pointers.size >= 2 && pinchStateRef.current) {
-      const pts = Array.from(pointers.values());
-      const p0 = pts[0]!;
-      const p1 = pts[1]!;
-      const rect = hostRef.current?.getBoundingClientRect();
-      const curDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
-      const curMidX = (p0.x + p1.x) / 2 - (rect?.left ?? 0);
-      const curMidY = (p0.y + p1.y) / 2 - (rect?.top ?? 0);
-      const pinch = pinchStateRef.current;
-      const rawZoom = pinch.zoom * (curDist / pinch.dist);
-      const nextZoom = Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, rawZoom)) * 100) / 100;
-      const worldX = (pinch.midX - pinch.panX) / pinch.zoom;
-      const worldY = (pinch.midY - pinch.panY) / pinch.zoom;
+      if (pointers.size >= 2) {
+        if (!pinchStateRef.current) {
+          anchorPinchFromPointers();
+        }
+        const pinch = pinchStateRef.current;
+        if (!pinch) return;
+        const p0 = pointers.get(pinch.id0);
+        const p1 = pointers.get(pinch.id1);
+        if (!p0 || !p1) {
+          anchorPinchFromPointers();
+          return;
+        }
+        const rect = hostRef.current?.getBoundingClientRect();
+        const curDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+        const curMidX = (p0.x + p1.x) / 2 - (rect?.left ?? 0);
+        const curMidY = (p0.y + p1.y) / 2 - (rect?.top ?? 0);
+        const rawZoom = pinch.zoom * (curDist / pinch.dist);
+        const nextZoom = Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, rawZoom)) * 100) / 100;
+        const worldX = (pinch.midX - pinch.panX) / pinch.zoom;
+        const worldY = (pinch.midY - pinch.panY) / pinch.zoom;
+        const next = {
+          zoom: nextZoom,
+          panX: Math.round(curMidX - worldX * nextZoom),
+          panY: Math.round(curMidY - worldY * nextZoom),
+        };
+        cameraRef.current = next;
+        setCamera(next);
+        syncWorldTransform(next);
+        return;
+      }
+
+      const drag = dragStateRef.current;
+      if (!drag.active) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+      if (Math.hypot(dx, dy) >= 8) {
+        gestureSuppressedClickRef.current = true;
+      }
       const next = {
-        zoom: nextZoom,
-        panX: Math.round(curMidX - worldX * nextZoom),
-        panY: Math.round(curMidY - worldY * nextZoom),
+        zoom: cameraRef.current.zoom,
+        panX: Math.round(drag.origPanX + dx),
+        panY: Math.round(drag.origPanY + dy),
       };
       cameraRef.current = next;
       setCamera(next);
       syncWorldTransform(next);
-      return;
-    }
-
-    const drag = dragStateRef.current;
-    if (!drag.active) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-    const next = {
-      zoom: cameraRef.current.zoom,
-      panX: Math.round(drag.origPanX + dx),
-      panY: Math.round(drag.origPanY + dy),
     };
-    cameraRef.current = next;
-    setCamera(next);
-    syncWorldTransform(next);
-  };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const pointers = activePointersRef.current;
-    pointers.delete(e.pointerId);
-    if (pointers.size < 2) {
-      pinchStateRef.current = null;
-    }
-    if (pointers.size === 1) {
-      const remaining = Array.from(pointers.values())[0]!;
-      dragStateRef.current = {
-        active: true,
-        startX: remaining.x,
-        startY: remaining.y,
-        origPanX: cameraRef.current.panX,
-        origPanY: cameraRef.current.panY,
-      };
-    } else if (pointers.size === 0) {
-      dragStateRef.current.active = false;
-    }
-  };
+    const onWindowPointerEnd = (e: PointerEvent) => {
+      const pointers = activePointersRef.current;
+      if (!pointers.has(e.pointerId)) return;
+      pointers.delete(e.pointerId);
+      if (pointers.size >= 2) {
+        anchorPinchFromPointers();
+      } else {
+        pinchStateRef.current = null;
+      }
+      if (pointers.size === 1) {
+        const remaining = Array.from(pointers.values())[0]!;
+        dragStateRef.current = {
+          active: true,
+          startX: remaining.x,
+          startY: remaining.y,
+          origPanX: cameraRef.current.panX,
+          origPanY: cameraRef.current.panY,
+        };
+      } else if (pointers.size === 0) {
+        dragStateRef.current.active = false;
+        window.setTimeout(() => {
+          if (activePointersRef.current.size === 0) {
+            gestureSuppressedClickRef.current = false;
+          }
+        }, 0);
+      }
+    };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    zoomBy(factor);
-  };
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+    };
+  }, [anchorPinchFromPointers, syncWorldTransform]);
+
+  // Native non-passive wheel listener to zoom smoothly without passive preventDefault console warnings
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      zoomBy(factor);
+    };
+    host.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      host.removeEventListener('wheel', onWheel);
+    };
+  }, [zoomBy]);
 
   const hitDataAttrs: Record<string, string> = {};
   for (const [roomId, coords] of Object.entries(roomHitPoints)) {
@@ -3987,13 +4059,9 @@ export function SpatialOfficeCanvas({
         data-cc0-loaded={cc0Ready ? 'true' : 'false'}
         {...hitDataAttrs}
         onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onPointerLeave={handlePointerUp}
-        onWheel={handleWheel}
       />
 
+      <div className="canvas-top-bar">
       {(floors.length > 0 || onAddFloor) && (
         <div className="floor-switcher" role="tablist" aria-label="Building floors by project">
           {floors.length > 1 && onSelectFloor && (
@@ -4107,6 +4175,7 @@ export function SpatialOfficeCanvas({
             Focus
           </button>
         )}
+      </div>
       </div>
 
       <div className="canvas-legend" aria-label="Room status legend">

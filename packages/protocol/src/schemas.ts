@@ -115,7 +115,10 @@ export const RoomStateSchema = Type.Object(
     name: BoundedNameSchema,
     adapter: BoundedIdSchema,
     cwd: Type.Optional(Nullable(Type.String({ maxLength: 1024 }))),
-    floorKey: Type.Optional(Nullable(Type.String({ maxLength: 1024 }))),
+    floorKey: Type.Optional(Nullable(Type.String({ minLength: 1, maxLength: 1024 }))),
+    launchArgs: Type.Optional(
+      Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32 }),
+    ),
     defaultProfileId: Type.Optional(Nullable(BoundedIdSchema)),
     version: Type.Integer({ minimum: 0 }),
     status: RoomStatusSchema,
@@ -136,7 +139,10 @@ export const RoomPatchChangesSchema = Type.Object(
     name: Type.Optional(BoundedNameSchema),
     adapter: Type.Optional(BoundedIdSchema),
     cwd: Type.Optional(Nullable(Type.String({ maxLength: 1024 }))),
-    floorKey: Type.Optional(Nullable(Type.String({ maxLength: 1024 }))),
+    floorKey: Type.Optional(Nullable(Type.String({ minLength: 1, maxLength: 1024 }))),
+    launchArgs: Type.Optional(
+      Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32 }),
+    ),
     defaultProfileId: Type.Optional(Nullable(BoundedIdSchema)),
     status: Type.Optional(RoomStatusSchema),
     statusReason: Type.Optional(Nullable(Type.String({ maxLength: 256 }))),

@@ -550,18 +550,35 @@ body,
   cursor: grabbing;
 }
 
-.canvas-toolbar {
+.canvas-top-bar {
   position: absolute;
-  top: 12px;
-  right: 12px;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 15;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+
+.canvas-top-bar > * {
+  pointer-events: auto;
+}
+
+.canvas-toolbar {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 6px;
-  background: rgba(29, 31, 49, 0.84);
+  background: rgba(29, 31, 49, 0.86);
   border: 1px solid rgba(139, 147, 194, 0.28);
   border-radius: 10px;
   padding: 5px 8px;
   backdrop-filter: blur(8px);
+  flex-shrink: 0;
 }
 
 .canvas-toolbar button {
@@ -628,20 +645,18 @@ body,
 
 /* Multi-Floor Department Switcher */
 .floor-switcher {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  max-width: calc(100% - 340px);
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
   background: rgba(25, 27, 44, 0.86);
   border: 1px solid rgba(139, 147, 194, 0.3);
   border-radius: 10px;
   padding: 4px 6px;
   backdrop-filter: blur(8px);
-  z-index: 15;
+  scrollbar-width: thin;
 }
 
 .floor-btn {
@@ -1169,6 +1184,8 @@ button:disabled {
 .modal-dialog {
   width: 100%;
   max-width: 520px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
   background: #121824;
   border: 1px solid #2d3e59;
   border-radius: 12px;
@@ -1685,13 +1702,13 @@ button:disabled {
   border-radius: 8px;
 }
 
-/* Medium screens */
-@media (max-width: 1100px) {
+/* Medium screens: keep drag-to-resize functional while preventing canvas starvation */
+@media (max-width: 1100px) and (min-width: 781px) {
   .room-sidebar {
-    width: 224px;
+    width: min(var(--sidebar-width, 224px), 260px);
   }
   .room-drawer {
-    width: 440px;
+    width: min(var(--drawer-width, 440px), 56vw);
   }
 }
 
@@ -1769,6 +1786,7 @@ button:disabled {
     border-left: none;
     padding: 10px;
   }
+  .drawer-fullscreen-btn,
   .drawer-run-id {
     display: none;
   }
@@ -1860,9 +1878,11 @@ button {
   color: #f8fafc;
 }
 
-.workspace-layout.sidebar-collapsed .room-sidebar,
-.workspace-layout.sidebar-collapsed .pane-resizer-sidebar {
-  display: none;
+@media (min-width: 781px) {
+  .workspace-layout.sidebar-collapsed .room-sidebar,
+  .workspace-layout.sidebar-collapsed .pane-resizer-sidebar {
+    display: none;
+  }
 }
 
 .drawer-header-actions {
@@ -1928,7 +1948,7 @@ button {
 }
 
 .terminal-section,
-.terminal-host {
+.terminal-container {
   touch-action: pan-y;
 }
 

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,6 +123,7 @@ export class EngineCore {
   private readonly watcherDebounceMs: number;
   private readonly clock: Clock;
   private readonly listeners = new Set<EngineEventListener>();
+  private readonly pendingLifecycleRooms = new Set<string>();
   private stallTimer: NodeJS.Timeout | null = null;
   private runCounter = 0;
   private shuttingDown = false;
@@ -158,13 +160,14 @@ export class EngineCore {
 
     // Load persisted dynamic profiles so dynamic rooms remain startable across restarts
     for (const { roomId, profile } of this.db.loadAllDynamicProfiles()) {
-      // Automatically upgrade legacy bare `--noprofile --norc` shell profiles to full interactive terminal
+      // Automatically upgrade legacy bare `--noprofile --norc -i` shell profiles to full interactive terminal
       const isLegacyBareShell =
         profile.adapter === 'shell' &&
         !profile.envAllowlist &&
         profile.args.length === 3 &&
         profile.args[0] === '--noprofile' &&
-        profile.args[1] === '--norc';
+        profile.args[1] === '--norc' &&
+        profile.args[2] === '-i';
       if (isLegacyBareShell) {
         const upgraded = this.buildDynamicProfile({
           roomId,
@@ -179,7 +182,8 @@ export class EngineCore {
     }
 
     // Load persisted rooms first
-    for (const persisted of this.db.loadAllRooms()) {
+    const persistedRooms = this.db.loadAllRooms();
+    for (const persisted of persistedRooms) {
       this.rooms.set(persisted.roomId, {
         machine: new RoomStateMachine(persisted, this.clock),
         buffer: new TerminalRingBuffer(this.terminalBufferMaxBytes),
@@ -192,11 +196,35 @@ export class EngineCore {
       });
     }
 
-    // Ensure configured initial rooms exist
-    for (const roomCfg of options.rooms ?? []) {
-      if (!this.rooms.has(roomCfg.roomId)) {
-        this.registerRoom(roomCfg);
+    // Seed initial configured rooms only on a fresh database (so deleted demo rooms never resurrect)
+    const alreadySeeded = this.db.getSetting<boolean>('seeded_initial_rooms', false);
+    if (!alreadySeeded && persistedRooms.length === 0 && (options.rooms?.length ?? 0) > 0) {
+      for (const roomCfg of options.rooms ?? []) {
+        if (!this.rooms.has(roomCfg.roomId)) {
+          this.registerRoom(roomCfg);
+        }
       }
+      this.db.setSetting('seeded_initial_rooms', true, this.clock.nowIso());
+    } else if (!alreadySeeded && persistedRooms.length > 0) {
+      this.db.setSetting('seeded_initial_rooms', true, this.clock.nowIso());
+    }
+
+    // Merge crash-interrupted non-DAG rooms into persisted last_running_room_ids ONCE on boot
+    // so subsequent manual stopRoom() calls permanently clear them.
+    const interruptedNonDag = this.bootRecovery.interruptedRooms.filter(
+      (id) => !id.startsWith('dag-') && this.rooms.has(id),
+    );
+    if (interruptedNonDag.length > 0) {
+      const saved = this.db.getSetting<string[]>('last_running_room_ids', []);
+      const merged = new Set<string>([
+        ...(Array.isArray(saved) ? saved : []),
+        ...interruptedNonDag,
+      ]);
+      this.db.setSetting(
+        'last_running_room_ids',
+        Array.from(merged).filter((id) => !id.startsWith('dag-') && this.rooms.has(id)),
+        this.clock.nowIso(),
+      );
     }
 
     if ((options.stallCheckIntervalMs ?? 0) > 0) {
@@ -246,7 +274,7 @@ export class EngineCore {
 
   private canonicalizeFloorCwd(cwd: string): string {
     const trimmed = cwd.trim();
-    if (!trimmed) return '';
+    if (!trimmed || trimmed === 'default') return 'default';
     try {
       if (fs.existsSync(trimmed)) {
         return fs.realpathSync(trimmed);
@@ -257,27 +285,77 @@ export class EngineCore {
     return trimmed.replace(/\/+$/, '') || '/';
   }
 
-  private normalizeFloorKey(cwd: string): string {
-    const canonical = this.canonicalizeFloorCwd(cwd);
-    if (!canonical) return 'default';
-    return canonical.replace(/\/+$/, '') || '/';
+  /**
+   * Pure string normalization for floor keys (NEVER touches filesystem realpath
+   * so explicit custom keys like "floor-2" stay intact).
+   */
+  private normalizeFloorKey(key: string): string {
+    const trimmed = key.trim();
+    if (!trimmed) return 'default';
+    if (trimmed.startsWith('/')) {
+      return trimmed.replace(/\/+$/, '') || '/';
+    }
+    return trimmed;
   }
 
   listFloors(): PersistedFloorRow[] {
     return this.db.loadAllFloors();
   }
 
-  upsertFloor(cwd: string, label: string): PersistedFloorRow[] {
-    const cleanCwd = this.canonicalizeFloorCwd(cwd);
-    const floorKey = this.normalizeFloorKey(cleanCwd);
-    const cleanLabel = label.trim().slice(0, 80) || path.basename(cleanCwd) || 'Floor';
-    this.db.upsertFloor(floorKey, cleanCwd || cwd.trim(), cleanLabel, this.clock.nowIso());
-    return this.db.loadAllFloors();
+  upsertFloor(
+    cwd: string,
+    label: string,
+    explicitFloorKey?: string,
+  ):
+    | { ok: true; floorKey: string; floors: PersistedFloorRow[] }
+    | { ok: false; code: CommandResultCode; message: string } {
+    const rawCwd = cwd.trim();
+    let safeCwd = 'default';
+    if (rawCwd !== 'default') {
+      try {
+        safeCwd = validateAllowedCwd(rawCwd, this.allowedWorkspaceRoots);
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'UNAUTHORIZED',
+          message: err instanceof Error ? err.message : 'Workspace path rejected',
+        };
+      }
+      if (!fs.existsSync(safeCwd) || !fs.statSync(safeCwd).isDirectory()) {
+        return {
+          ok: false,
+          code: 'INVALID_SCHEMA',
+          message: `Workspace directory does not exist: ${safeCwd}`,
+        };
+      }
+    }
+
+    const floorKey = explicitFloorKey
+      ? this.normalizeFloorKey(explicitFloorKey)
+      : this.normalizeFloorKey(safeCwd);
+    const existingFloors = this.db.loadAllFloors();
+    const alreadyExists = existingFloors.some((f) => f.floorKey === floorKey);
+    if (!alreadyExists && existingFloors.length >= 64) {
+      return {
+        ok: false,
+        code: 'INVALID_SCHEMA',
+        message: 'Maximum floor limit reached (64 floors)',
+      };
+    }
+
+    const cleanLabel = label.trim().slice(0, 80) || path.basename(safeCwd) || 'Floor';
+    this.db.upsertFloor(floorKey, safeCwd, cleanLabel, this.clock.nowIso());
+    return { ok: true, floorKey, floors: this.db.loadAllFloors() };
   }
 
   deleteFloor(floorKey: string): PersistedFloorRow[] {
-    const cleanKey = this.normalizeFloorKey(floorKey);
-    this.db.deleteFloor(cleanKey);
+    const rawKey = floorKey.trim();
+    if (rawKey) {
+      const deleted = this.db.deleteFloor(rawKey);
+      if (!deleted) {
+        this.db.deleteFloor(this.normalizeFloorKey(rawKey));
+      }
+    }
     return this.db.loadAllFloors();
   }
 
@@ -293,15 +371,14 @@ export class EngineCore {
 
   getLastRunningRoomIds(): string[] {
     const saved = this.db.getSetting<string[]>('last_running_room_ids', []);
-    const merged = new Set<string>([
-      ...(Array.isArray(saved) ? saved : []),
-      ...this.bootRecovery.interruptedRooms,
-    ]);
-    return Array.from(merged).filter((id) => this.rooms.has(id));
+    if (!Array.isArray(saved)) return [];
+    return Array.from(new Set(saved)).filter(
+      (id) => !id.startsWith('dag-') && this.rooms.has(id),
+    );
   }
 
   private persistRunningRoomState(roomId: string, isRunning: boolean): void {
-    if (this.shuttingDown) return;
+    if (this.shuttingDown || roomId.startsWith('dag-')) return;
     const saved = this.db.getSetting<string[]>('last_running_room_ids', []);
     const next = new Set<string>(Array.isArray(saved) ? saved : []);
     if (isRunning) {
@@ -311,7 +388,7 @@ export class EngineCore {
     }
     this.db.setSetting(
       'last_running_room_ids',
-      Array.from(next).filter((id) => this.rooms.has(id)),
+      Array.from(next).filter((id) => !id.startsWith('dag-') && this.rooms.has(id)),
       this.clock.nowIso(),
     );
   }
@@ -346,6 +423,13 @@ export class EngineCore {
         resumed.push(roomId);
       } else {
         failed.push({ roomId, message: outcome.message });
+        if (
+          outcome.code === 'UNKNOWN_ROOM' ||
+          outcome.code === 'INVALID_SCHEMA' ||
+          outcome.code === 'UNAUTHORIZED'
+        ) {
+          this.persistRunningRoomState(roomId, false);
+        }
       }
     }
 
@@ -502,6 +586,32 @@ export class EngineCore {
     return { baseDir, runtimeDir };
   }
 
+  private buildTmuxSessionName(roomId: string): string {
+    const sanitized = roomId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (sanitized.length <= 20) {
+      return `sas-${sanitized}`;
+    }
+    const digest = crypto.createHash('sha256').update(roomId).digest('hex').slice(0, 8);
+    return `sas-${sanitized.slice(-11)}-${digest}`;
+  }
+
+  private extractCanonicalLaunchArgs(
+    adapter: string,
+    profile: AgentProfileConfig | undefined,
+  ): string[] {
+    if (!profile) return [];
+    if (
+      adapter === 'shell' &&
+      (profile.executable.endsWith('tmux') || profile.args[0] === 'new-session')
+    ) {
+      return ['--tmux'];
+    }
+    if (adapter === 'shell' && profile.args.length === 1 && profile.args[0] === '-i') {
+      return [];
+    }
+    return [...profile.args];
+  }
+
   private buildDynamicProfile(params: {
     roomId: string;
     adapter: string;
@@ -579,7 +689,7 @@ export class EngineCore {
         const wantsTmux = params.args?.[0] === '--tmux';
         if (wantsTmux) {
           const tmuxBin = fs.existsSync('/usr/bin/tmux') ? '/usr/bin/tmux' : 'tmux';
-          const sessionName = `sas-${params.roomId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-20)}`;
+          const sessionName = this.buildTmuxSessionName(params.roomId);
           return {
             profileId,
             adapter: 'shell',
@@ -606,7 +716,13 @@ export class EngineCore {
           adapter: 'gemini',
           cwd: params.cwd,
           executable: 'gemini',
-          args: params.args ?? (params.task ? ['-p', params.task] : []),
+          args:
+            params.args && params.args.length > 0
+              ? params.args
+              : params.task
+                ? ['-i', params.task]
+                : [],
+          envOverrides: { PATH: this.buildPathWithLocalBin() },
         };
       case 'claude':
         return {
@@ -614,7 +730,13 @@ export class EngineCore {
           adapter: 'claude',
           cwd: params.cwd,
           executable: 'claude',
-          args: params.args ?? (params.task ? ['-p', params.task] : []),
+          args:
+            params.args && params.args.length > 0
+              ? params.args
+              : params.task
+                ? ['-p', params.task]
+                : [],
+          envOverrides: { PATH: this.buildPathWithLocalBin() },
         };
       case 'codex':
         return {
@@ -622,7 +744,13 @@ export class EngineCore {
           adapter: 'codex',
           cwd: params.cwd,
           executable: 'codex',
-          args: params.args ?? (params.task ? [params.task] : []),
+          args:
+            params.args && params.args.length > 0
+              ? params.args
+              : params.task
+                ? [params.task]
+                : [],
+          envOverrides: { PATH: this.buildPathWithLocalBin() },
         };
       case 'mock':
       default:
@@ -631,13 +759,16 @@ export class EngineCore {
           adapter: params.adapter,
           cwd: params.cwd,
           executable: process.execPath,
-          args: params.args ?? [
-            mockScript,
-            '--mode',
-            'work',
-            '--step-ms',
-            '500',
-            '--steps',
+          args:
+            params.args && params.args.length > 0
+              ? params.args
+              : [
+                  mockScript,
+                  '--mode',
+                  'work',
+                  '--step-ms',
+                  '500',
+                  '--steps',
             '20',
             '--task',
             params.task ?? 'dynamic-task',
@@ -730,6 +861,7 @@ export class EngineCore {
         ...(params.floorKey !== undefined
           ? { floorKey: this.normalizeFloorKey(params.floorKey) }
           : {}),
+        launchArgs: this.extractCanonicalLaunchArgs(params.adapter, profile),
         defaultProfileId: profile.profileId,
         position,
       },
@@ -837,19 +969,27 @@ export class EngineCore {
     }
 
     let nextProfileId = current.defaultProfileId ?? rt.activeProfileId ?? null;
-    if (safeCwd !== null) {
-      const existingProfile = nextProfileId
-        ? this.profiles.get(nextProfileId)
+    const existingProfile = nextProfileId ? this.profiles.get(nextProfileId) : undefined;
+    const effectiveCwd = safeCwd ?? existingProfile?.cwd ?? null;
+    const adapterChanged =
+      params.adapter !== undefined && params.adapter !== current.adapter;
+    const needsProfileRebuild =
+      effectiveCwd !== null &&
+      (adapterChanged ||
+        params.args !== undefined ||
+        params.cwd !== undefined ||
+        (params.task !== undefined && params.task !== current.task.name));
+
+    let nextLaunchArgs: string[] | undefined;
+    if (needsProfileRebuild && effectiveCwd !== null) {
+      const preservedArgs = !adapterChanged
+        ? this.extractCanonicalLaunchArgs(nextAdapterId, existingProfile)
         : undefined;
       const rebuilt = this.buildDynamicProfile({
         roomId,
         adapter: nextAdapterId,
-        cwd: safeCwd,
-        args:
-          params.args ??
-          (params.adapter === undefined && params.task === undefined
-            ? existingProfile?.args
-            : undefined),
+        cwd: effectiveCwd,
+        args: params.args !== undefined ? params.args : preservedArgs,
         task: params.task,
       });
       try {
@@ -869,20 +1009,22 @@ export class EngineCore {
       this.db.upsertDynamicProfile(roomId, rebuilt, this.clock.nowIso());
       nextProfileId = rebuilt.profileId;
       rt.activeProfileId = rebuilt.profileId;
+      nextLaunchArgs = this.extractCanonicalLaunchArgs(nextAdapterId, rebuilt);
     }
+
+    const normalizedFloorKey =
+      params.floorKey === undefined
+        ? undefined
+        : params.floorKey === null || params.floorKey.trim().length === 0
+          ? null
+          : this.normalizeFloorKey(params.floorKey);
 
     const tr = rt.machine.updateMetadata({
       ...(params.name !== undefined ? { name: params.name } : {}),
       ...(params.adapter !== undefined ? { adapter: params.adapter } : {}),
       ...(params.cwd !== undefined ? { cwd: safeCwd } : {}),
-      ...(params.floorKey !== undefined
-        ? {
-            floorKey:
-              params.floorKey === null
-                ? null
-                : this.normalizeFloorKey(params.floorKey),
-          }
-        : {}),
+      ...(normalizedFloorKey !== undefined ? { floorKey: normalizedFloorKey } : {}),
+      ...(nextLaunchArgs !== undefined ? { launchArgs: nextLaunchArgs } : {}),
       ...(nextProfileId !== null ? { defaultProfileId: nextProfileId } : {}),
       ...(params.position !== undefined ? { position: params.position } : {}),
     });
@@ -897,6 +1039,13 @@ export class EngineCore {
   }
 
   async deleteRoom(roomId: string): Promise<EngineCommandOutcome> {
+    if (this.pendingLifecycleRooms.has(roomId)) {
+      return {
+        ok: false,
+        code: 'ALREADY_RUNNING',
+        message: `Lifecycle operation already in progress for room ${roomId}`,
+      };
+    }
     const rt = this.rooms.get(roomId);
     if (!rt) {
       return {
@@ -906,28 +1055,54 @@ export class EngineCore {
       };
     }
 
-    const session = this.ptyManager.get(roomId);
-    if (session) {
-      await session.stop();
-    }
-    await this.closeWatcher(rt);
+    this.pendingLifecycleRooms.add(roomId);
+    try {
+      const session = this.ptyManager.get(roomId);
+      if (session) {
+        await session.stop();
+      }
+      await this.closeWatcher(rt);
 
-    const profileId = rt.machine.getState().defaultProfileId ?? `dyn-${roomId}`;
-    this.rooms.delete(roomId);
-    if (profileId.startsWith('dyn-')) {
-      this.profiles.delete(profileId);
-    }
-    this.db.deleteRoom(roomId);
+      const profileId = rt.machine.getState().defaultProfileId ?? `dyn-${roomId}`;
+      const existingProfile = this.profiles.get(profileId);
+      // Best-effort cleanup of detached tmux session when permanently deleting a tmux room
+      if (
+        existingProfile?.adapter === 'shell' &&
+        (existingProfile.executable.endsWith('tmux') ||
+          existingProfile.args[0] === 'new-session')
+      ) {
+        try {
+          const tmuxBin = fs.existsSync('/usr/bin/tmux') ? '/usr/bin/tmux' : 'tmux';
+          const sessionName =
+            existingProfile.args[3] ?? this.buildTmuxSessionName(roomId);
+          spawnSync(tmuxBin, ['kill-session', '-t', sessionName], {
+            stdio: 'ignore',
+            timeout: 2000,
+          });
+        } catch {
+          // Non-fatal if tmux server isn't running
+        }
+      }
 
-    for (const listener of this.listeners) {
-      listener.onRoomRemoved?.(roomId);
-    }
+      this.persistRunningRoomState(roomId, false);
+      this.rooms.delete(roomId);
+      if (profileId.startsWith('dyn-')) {
+        this.profiles.delete(profileId);
+      }
+      this.db.deleteRoom(roomId);
 
-    return {
-      ok: true,
-      code: 'OK',
-      message: `Deleted room ${roomId}`,
-    };
+      for (const listener of this.listeners) {
+        listener.onRoomRemoved?.(roomId);
+      }
+
+      return {
+        ok: true,
+        code: 'OK',
+        message: `Deleted room ${roomId}`,
+      };
+    } finally {
+      this.pendingLifecycleRooms.delete(roomId);
+    }
   }
 
   registerRoom(config: RoomInitConfig): RoomState {
@@ -1003,12 +1178,20 @@ export class EngineCore {
     roomId: string;
     profileId: string;
     expectedVersion?: number;
+    persistForAutoResume?: boolean;
   }): Promise<EngineCommandOutcome> {
     if (this.shuttingDown) {
       return {
         ok: false,
         code: 'INTERNAL_ERROR',
         message: 'Engine is shutting down',
+      };
+    }
+    if (this.pendingLifecycleRooms.has(params.roomId)) {
+      return {
+        ok: false,
+        code: 'ALREADY_RUNNING',
+        message: `Lifecycle operation already in progress for room ${params.roomId}`,
       };
     }
 
@@ -1096,95 +1279,114 @@ export class EngineCore {
       };
     }
 
-    // Close any previous watcher before starting new run
-    await this.closeWatcher(rt);
-
-    this.runCounter += 1;
-    const runId = `run-${this.engineInstanceId.slice(-4)}-${String(this.runCounter).padStart(4, '0')}`;
-
-    rt.buffer.clear();
-    rt.parser = adapter.createSessionParser();
-    rt.activeAdapter = adapter;
-    rt.activeProfileId = profile.profileId;
-    rt.taskCompletedInRun = false;
-    rt.hadTaskInRun = false;
-
-    const startTransition = rt.machine.beginStart(runId, adapter.id);
-    this.persistAndEmit(rt, startTransition);
-
-    this.db.insertRun({
-      runId,
-      roomId: params.roomId,
-      adapter: adapter.id,
-      profileId: profile.profileId,
-      pid: null,
-      status: 'STARTING',
-      startedAt: startTransition.timestamp,
-    });
-
-    let session: ManagedPtySession;
+    this.pendingLifecycleRooms.add(params.roomId);
     try {
-      session = this.ptyManager.spawn(
-        params.roomId,
+      // Close any previous watcher before starting new run
+      await this.closeWatcher(rt);
+
+      this.runCounter += 1;
+      const runId = `run-${this.engineInstanceId.slice(-4)}-${String(this.runCounter).padStart(4, '0')}`;
+
+      rt.buffer.clear();
+      rt.parser = adapter.createSessionParser();
+      rt.activeAdapter = adapter;
+      rt.activeProfileId = profile.profileId;
+      rt.taskCompletedInRun = false;
+      rt.hadTaskInRun = false;
+
+      const startTransition = rt.machine.beginStart(runId, adapter.id);
+      this.persistAndEmit(rt, startTransition);
+
+      this.db.insertRun({
         runId,
-        launchSpec,
-        {
-          onData: (cbRunId, chunk) => this.handlePtyData(params.roomId, cbRunId, chunk),
-          onExit: (cbRunId, info) => this.handlePtyExit(params.roomId, cbRunId, info),
-        },
-        () => this.clock.nowIso(),
-      );
-    } catch (err) {
-      const reason = `spawn-failed: ${err instanceof Error ? err.message : String(err)}`;
-      const failTr = rt.machine.markSpawnFailed(runId, reason);
-      if (failTr) {
-        this.persistAndEmit(rt, failTr);
+        roomId: params.roomId,
+        adapter: adapter.id,
+        profileId: profile.profileId,
+        pid: null,
+        status: 'STARTING',
+        startedAt: startTransition.timestamp,
+      });
+
+      let session: ManagedPtySession;
+      try {
+        session = this.ptyManager.spawn(
+          params.roomId,
+          runId,
+          launchSpec,
+          {
+            onData: (cbRunId, chunk) => this.handlePtyData(params.roomId, cbRunId, chunk),
+            onExit: (cbRunId, info) => this.handlePtyExit(params.roomId, cbRunId, info),
+          },
+          () => this.clock.nowIso(),
+        );
+      } catch (err) {
+        const reason = `spawn-failed: ${err instanceof Error ? err.message : String(err)}`;
+        const failTr = rt.machine.markSpawnFailed(runId, reason);
+        if (failTr) {
+          this.persistAndEmit(rt, failTr);
+        }
+        this.db.updateRun({
+          runId,
+          status: 'FAILED',
+          endedAt: this.clock.nowIso(),
+          reason,
+        });
+        return {
+          ok: false,
+          code: 'INTERNAL_ERROR',
+          message: reason,
+          room: rt.machine.getState(),
+        };
+      }
+
+      const spawnTr = rt.machine.markSpawned(runId, session.pid, session.startedAt);
+      if (spawnTr) {
+        this.persistAndEmit(rt, spawnTr);
       }
       this.db.updateRun({
         runId,
-        status: 'FAILED',
-        endedAt: this.clock.nowIso(),
-        reason,
+        pid: session.pid,
+        status: 'RUNNING',
       });
+
+      // Persist running state BEFORE async watcher.start() so fast-exiting processes
+      // cannot lose their exit cleanup race.
+      if (params.persistForAutoResume !== false) {
+        this.persistRunningRoomState(params.roomId, true);
+      }
+
+      // Start scoped workspace watcher for this room
+      const watcher = new WorkspaceWatcher(safeCwd, {
+        debounceMs: this.watcherDebounceMs,
+        onFilesChanged: (count) => {
+          if (rt.machine.getState().runId !== runId) return;
+          const tr = rt.machine.recordFileChange(count);
+          if (tr) {
+            this.persistAndEmit(rt, tr);
+          }
+        },
+      });
+      rt.watcher = watcher;
+      await watcher.start();
+
+      // If process exited or engine started shutting down while watcher.start() awaited, clean up immediately
+      if (
+        this.shuttingDown ||
+        rt.machine.getState().runId !== runId ||
+        !rt.machine.isRunActive()
+      ) {
+        await this.closeWatcher(rt);
+      }
+
       return {
-        ok: false,
-        code: 'INTERNAL_ERROR',
-        message: reason,
+        ok: true,
+        code: 'OK',
+        message: `Started room ${params.roomId} with run ${runId} (pid ${session.pid})`,
         room: rt.machine.getState(),
       };
+    } finally {
+      this.pendingLifecycleRooms.delete(params.roomId);
     }
-
-    const spawnTr = rt.machine.markSpawned(runId, session.pid, session.startedAt);
-    if (spawnTr) {
-      this.persistAndEmit(rt, spawnTr);
-    }
-    this.db.updateRun({
-      runId,
-      pid: session.pid,
-      status: 'RUNNING',
-    });
-
-    // Start scoped workspace watcher for this room
-    const watcher = new WorkspaceWatcher(safeCwd, {
-      debounceMs: this.watcherDebounceMs,
-      onFilesChanged: (count) => {
-        if (rt.machine.getState().runId !== runId) return;
-        const tr = rt.machine.recordFileChange(count);
-        if (tr) {
-          this.persistAndEmit(rt, tr);
-        }
-      },
-    });
-    rt.watcher = watcher;
-    await watcher.start();
-    this.persistRunningRoomState(params.roomId, true);
-
-    return {
-      ok: true,
-      code: 'OK',
-      message: `Started room ${params.roomId} with run ${runId} (pid ${session.pid})`,
-      room: rt.machine.getState(),
-    };
   }
 
   async stopRoom(params: {
@@ -1342,13 +1544,14 @@ export class EngineCore {
     }
 
     session.write(params.data);
-    // If operator answered a confirmation prompt directly in the terminal, clear WAITING_INPUT
+    // If operator answered a confirmation or UNKNOWN prompt directly in the terminal, clear WAITING_INPUT
     if (
       state.status === 'WAITING_INPUT' &&
       state.pendingInput &&
       (params.data.includes('\r') || params.data.includes('\n') || params.data === '\x1b')
     ) {
       const opts = state.pendingInput.options;
+      let armed = false;
       if (opts.length > 0) {
         const chosen = params.data === '\x1b' ? opts[opts.length - 1]! : opts[0]!;
         const tr = rt.machine.validateAndMarkPromptResponse({
@@ -1357,15 +1560,18 @@ export class EngineCore {
           option: chosen,
           expectedVersion: state.version,
         });
-        if (tr.ok) {
-          const ev = rt.machine.applyAdapterEvent(params.runId, {
-            type: 'activity',
-            detail: 'operator-terminal-response',
-            source: 'terminal',
-          });
-          if (ev) {
-            this.persistAndEmit(rt, ev);
-          }
+        armed = tr.ok;
+      } else {
+        armed = rt.machine.markManualPromptAnswered(params.runId);
+      }
+      if (armed) {
+        const ev = rt.machine.applyAdapterEvent(params.runId, {
+          type: 'activity',
+          detail: 'operator-terminal-response',
+          source: 'terminal',
+        });
+        if (ev) {
+          this.persistAndEmit(rt, ev);
         }
       }
     }
@@ -1535,6 +1741,26 @@ export class EngineCore {
     if (this.stallTimer) {
       clearInterval(this.stallTimer);
       this.stallTimer = null;
+    }
+    // Snapshot currently active non-DAG rooms before tearing down PTYs (unless already running in demo-only mode)
+    const activeNonDag: string[] = [];
+    for (const [roomId, rt] of this.rooms.entries()) {
+      if (
+        !roomId.startsWith('dag-') &&
+        (rt.machine.isRunActive() || this.ptyManager.get(roomId))
+      ) {
+        activeNonDag.push(roomId);
+      }
+    }
+    if (activeNonDag.length > 0) {
+      const existing = this.db.getSetting<string[]>('last_running_room_ids', []);
+      // Only snapshot rooms that are tracked (respecting persistForAutoResume: false for demo rooms)
+      const tracked = activeNonDag.filter(
+        (id) => !Array.isArray(existing) || existing.includes(id) || !['room-001', 'room-002', 'room-003'].includes(id),
+      );
+      if (tracked.length > 0) {
+        this.db.setSetting('last_running_room_ids', tracked, this.clock.nowIso());
+      }
     }
     await this.ptyManager.stopAll(graceMs);
     for (const rt of this.rooms.values()) {

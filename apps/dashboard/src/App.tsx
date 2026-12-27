@@ -18,6 +18,7 @@ import {
   upsertPersistedFloor,
 } from './api/hubApi';
 import {
+  getFloorSpecKey,
   getRoomFloorKey,
   groupRoomsIntoFloors,
   loadCustomFloors,
@@ -45,6 +46,7 @@ function readSavedWidth(key: string, fallback: number, min: number, max: number)
 }
 
 function defaultProfileForRoom(room: RoomState): string {
+  if (room.defaultProfileId) return room.defaultProfileId;
   if (room.roomId === 'room-001') return 'demo-shell';
   if (room.roomId === 'room-002') return 'demo-work';
   if (room.roomId === 'room-003') return 'demo-prompt';
@@ -54,6 +56,7 @@ function defaultProfileForRoom(room: RoomState): string {
 const SAVED_FLOOR_KEY = 'sas.activeFloorKey';
 const SAVED_ROOM_KEY = 'sas.selectedRoomId';
 const SAVED_RUNNING_ROOMS_KEY = 'sas.lastRunningRoomIds';
+const FLOORS_MIGRATED_KEY = 'sas.floorsMigratedV1';
 
 function readSavedString(key: string): string | null {
   try {
@@ -83,7 +86,9 @@ export function App() {
     rooms,
     engineInstanceId,
     lastError,
+    lastErrorId,
     clearError,
+    reportError,
     reconnectCount,
     sendCommand,
     registerTerminalHandlers,
@@ -122,7 +127,6 @@ export function App() {
   );
   const [autoResumeOnBoot, setAutoResumeOnBoot] = useState<boolean>(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const migratedLocalFloorsRef = useRef(false);
 
   // Sync custom floors & auto-resume settings from Engine SQLite (PC <-> Tablet sync!)
   const syncFromEngine = useCallback(async () => {
@@ -133,29 +137,52 @@ export function App() {
       ]);
 
       setAutoResumeOnBoot(settings.autoResumeOnBoot);
-      if (settings.lastRunningRoomIds.length > 0) {
-        setSavedRunningIds(settings.lastRunningRoomIds);
+      setSavedRunningIds(settings.lastRunningRoomIds);
+      try {
+        window.localStorage.setItem(
+          SAVED_RUNNING_ROOMS_KEY,
+          JSON.stringify(settings.lastRunningRoomIds),
+        );
+      } catch {
+        // ignore
       }
 
-      if (serverFloors.length > 0) {
+      const alreadyMigrated = (() => {
+        try {
+          return window.localStorage.getItem(FLOORS_MIGRATED_KEY) === '1';
+        } catch {
+          return true;
+        }
+      })();
+
+      if (serverFloors.length > 0 || alreadyMigrated) {
         const specs: CustomFloorSpec[] = serverFloors.map((f) => ({
+          key: f.floorKey,
           cwd: f.cwd,
           label: f.label,
         }));
         setCustomFloors(specs);
         saveCustomFloors(specs);
-        migratedLocalFloorsRef.current = true;
-      } else if (!migratedLocalFloorsRef.current) {
-        migratedLocalFloorsRef.current = true;
+        try {
+          window.localStorage.setItem(FLOORS_MIGRATED_KEY, '1');
+        } catch {
+          // ignore
+        }
+      } else {
         const localFloors = loadCustomFloors();
         if (localFloors.length > 0) {
           for (const lf of localFloors) {
             try {
-              await upsertPersistedFloor(lf.cwd, lf.label);
+              await upsertPersistedFloor(lf.cwd, lf.label, lf.key);
             } catch {
               // ignore individual migration error
             }
           }
+        }
+        try {
+          window.localStorage.setItem(FLOORS_MIGRATED_KEY, '1');
+        } catch {
+          // ignore
         }
       }
     } catch {
@@ -194,6 +221,8 @@ export function App() {
     [rooms, customFloors],
   );
 
+  const existingFloorKeys = useMemo(() => floors.map((f) => f.key), [floors]);
+
   // Keep activeFloorKey valid:
   // - Single floor => select that floor
   // - Multiple floors => default to 'BUILDING' unless user explicitly picked a valid floor
@@ -220,22 +249,23 @@ export function App() {
   const handleFloorAdded = useCallback(
     (spec: CustomFloorSpec, createdRoom?: RoomState) => {
       const canonicalSpec: CustomFloorSpec = {
+        key: spec.key ?? (createdRoom?.floorKey || normalizeFloorKey(createdRoom?.cwd || spec.cwd)),
         cwd: createdRoom?.cwd || spec.cwd,
         label: spec.label,
       };
-      const key = normalizeFloorKey(canonicalSpec.cwd);
+      const key = getFloorSpecKey(canonicalSpec);
       const snapshotBefore: CustomFloorSpec[] = [];
       const seen = new Set<string>();
       // Lock every pre-existing floor (1F, 2F...) in order BEFORE appending the new floor
       for (const fl of floors) {
         if (!seen.has(fl.key)) {
           seen.add(fl.key);
-          snapshotBefore.push({ cwd: fl.cwd, label: fl.label });
+          snapshotBefore.push({ key: fl.key, cwd: fl.cwd, label: fl.label });
         }
       }
       const next: CustomFloorSpec[] = seen.has(key)
         ? snapshotBefore.map((cf) =>
-            normalizeFloorKey(cf.cwd) === key ? canonicalSpec : cf,
+            getFloorSpecKey(cf) === key ? canonicalSpec : cf,
           )
         : [...snapshotBefore, canonicalSpec];
 
@@ -245,7 +275,7 @@ export function App() {
       void (async () => {
         for (const item of next) {
           try {
-            await upsertPersistedFloor(item.cwd, item.label);
+            await upsertPersistedFloor(item.cwd, item.label, item.key);
           } catch {
             // ignore individual persistence failure
           }
@@ -265,8 +295,15 @@ export function App() {
     async (floorKey: string) => {
       const targetFloor = floors.find((f) => f.key === floorKey);
       if (targetFloor && targetFloor.rooms.length > 0) {
+        const runningCnt = targetFloor.rooms.filter(
+          (r) => r.process.status === 'RUNNING',
+        ).length;
+        const runningWarn =
+          runningCnt > 0
+            ? ` (trong đó có ${runningCnt} tiến trình đang chạy sẽ bị dừng ngay lập tức)`
+            : '';
         const ok = window.confirm(
-          `Xóa tầng ${targetFloor.floorNumber}F · ${targetFloor.label} cùng toàn bộ ${targetFloor.rooms.length} phòng/terminal trên tầng này?`,
+          `Xóa tầng ${targetFloor.floorNumber}F · ${targetFloor.label} cùng toàn bộ ${targetFloor.rooms.length} phòng/terminal${runningWarn}?`,
         );
         if (!ok) return;
         for (const r of targetFloor.rooms) {
@@ -274,28 +311,47 @@ export function App() {
             await deleteRoom(r.roomId);
             if (selectedRoomId === r.roomId) {
               setSelectedRoomId(null);
+              setDrawerFullscreen(false);
             }
-          } catch {
-            // Best-effort delete; remaining rooms will stay visible if engine rejects
+          } catch (err) {
+            reportError(
+              err instanceof Error
+                ? `Failed to delete room ${r.name}: ${err.message}`
+                : `Failed to delete room ${r.name}`,
+            );
+            return;
           }
         }
+      } else if (targetFloor) {
+        const ok = window.confirm(
+          `Xóa tầng trống ${targetFloor.floorNumber}F · ${targetFloor.label}?`,
+        );
+        if (!ok) return;
       }
       setCustomFloors((prev) => {
-        const next = prev.filter((cf) => normalizeFloorKey(cf.cwd) !== floorKey);
+        const next = prev.filter((cf) => getFloorSpecKey(cf) !== floorKey);
         saveCustomFloors(next);
         return next;
       });
-      void deletePersistedFloor(floorKey).catch(() => {});
+      if (activeFloorKey === floorKey) {
+        setActiveFloorKey('BUILDING');
+      }
+      try {
+        await deletePersistedFloor(floorKey);
+      } catch {
+        // ignore if already absent in SQLite
+      }
     },
-    [floors, selectedRoomId],
+    [floors, selectedRoomId, activeFloorKey, reportError],
   );
 
   const handleRenameFloor = useCallback(
     (floor: FloorGroup, nextLabel: string) => {
       const trimmed = nextLabel.trim();
       if (!trimmed) return;
-      const key = normalizeFloorKey(floor.cwd);
+      const key = floor.key;
       const next: CustomFloorSpec[] = floors.map((fl) => ({
+        key: fl.key,
         cwd: fl.cwd,
         label: fl.key === key ? trimmed : fl.label,
       }));
@@ -304,7 +360,7 @@ export function App() {
       void (async () => {
         for (const item of next) {
           try {
-            await upsertPersistedFloor(item.cwd, item.label);
+            await upsertPersistedFloor(item.cwd, item.label, item.key);
           } catch {
             // ignore
           }
@@ -434,14 +490,14 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedRoomId, createModalOpen, addFloorModalOpen]);
 
-  // Auto-dismiss transient error toast popup after 5.5 seconds
+  // Auto-dismiss transient error toast popup after 5.5 seconds (keyed to lastErrorId so 1s clock ticks never reset it!)
   useEffect(() => {
     if (!lastError) return;
     const timer = window.setTimeout(() => {
       clearError();
     }, 5500);
     return () => window.clearTimeout(timer);
-  }, [lastError, clearError]);
+  }, [lastErrorId, lastError, clearError]);
 
   // Persist activeFloorKey & selectedRoomId across reloads/restarts
   useEffect(() => {
@@ -575,6 +631,11 @@ export function App() {
   };
 
   const toggleSidebar = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth <= 780) {
+      setNarrowView((prev) => (prev === 'office' ? 'list' : 'office'));
+      window.setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+      return;
+    }
     setSidebarOpen((prev) => {
       const next = !prev;
       try {
@@ -854,6 +915,12 @@ export function App() {
                   onRestart={handleRestart}
                   onPromptOption={handlePromptOption}
                   onRoomDeleted={handleRoomDeleted}
+                  onRoomMovedFloor={(nextFloorKey) => {
+                    if (activeFloorKey !== 'BUILDING') {
+                      userSelectedFloorRef.current = true;
+                      setActiveFloorKey(nextFloorKey);
+                    }
+                  }}
                   sendCommand={sendCommand}
                   registerTerminalHandlers={registerTerminalHandlers}
                 />
@@ -884,7 +951,7 @@ export function App() {
 
       <AddFloorModal
         isOpen={addFloorModalOpen}
-        existingFloorKeys={floors.map((f) => f.key)}
+        existingFloorKeys={existingFloorKeys}
         onClose={() => setAddFloorModalOpen(false)}
         onFloorAdded={handleFloorAdded}
       />

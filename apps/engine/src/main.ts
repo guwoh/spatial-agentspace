@@ -111,6 +111,8 @@ export async function startLocalServer(options: LaunchOptions = {}): Promise<{
       agentId: 'shell-01',
       name: 'Interactive Shell',
       adapter: 'shell',
+      defaultProfileId: 'demo-shell',
+      floorKey: 'default',
       position: { x: 0, y: 0 },
     },
     {
@@ -118,6 +120,8 @@ export async function startLocalServer(options: LaunchOptions = {}): Promise<{
       agentId: 'worker-01',
       name: 'Build Worker',
       adapter: 'mock',
+      defaultProfileId: 'demo-work',
+      floorKey: 'default',
       position: { x: 1, y: 0 },
     },
     {
@@ -125,6 +129,8 @@ export async function startLocalServer(options: LaunchOptions = {}): Promise<{
       agentId: 'reviewer-01',
       name: 'Approval Gate',
       adapter: 'mock',
+      defaultProfileId: 'demo-prompt',
+      floorKey: 'default',
       position: { x: 0, y: 1 },
     },
   ];
@@ -259,9 +265,9 @@ export async function startLocalServer(options: LaunchOptions = {}): Promise<{
   const address = await gateway.start();
 
   if (options.autoStartDemo) {
-    await engine.startRoom({ roomId: 'room-001', profileId: 'demo-shell' });
-    await engine.startRoom({ roomId: 'room-002', profileId: 'demo-work' });
-    await engine.startRoom({ roomId: 'room-003', profileId: 'demo-prompt' });
+    await engine.startRoom({ roomId: 'room-001', profileId: 'demo-shell', persistForAutoResume: false });
+    await engine.startRoom({ roomId: 'room-002', profileId: 'demo-work', persistForAutoResume: false });
+    await engine.startRoom({ roomId: 'room-003', profileId: 'demo-prompt', persistForAutoResume: false });
   } else if (options.autoResumePrevious && engine.getAutoResumeOnBoot()) {
     const resumeResult = await engine.resumePreviousSession();
     if (resumeResult.resumed.length > 0) {

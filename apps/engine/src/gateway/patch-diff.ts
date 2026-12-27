@@ -26,6 +26,12 @@ export function computeRoomPatchChanges(
   if (prev.cwd !== next.cwd) {
     changes.cwd = next.cwd ?? null;
   }
+  if (prev.floorKey !== next.floorKey) {
+    changes.floorKey = next.floorKey ?? null;
+  }
+  if (!shallowEqualJson(prev.launchArgs, next.launchArgs)) {
+    changes.launchArgs = next.launchArgs ? [...next.launchArgs] : [];
+  }
   if (prev.defaultProfileId !== next.defaultProfileId) {
     changes.defaultProfileId = next.defaultProfileId ?? null;
   }

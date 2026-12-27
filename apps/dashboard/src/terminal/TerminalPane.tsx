@@ -46,8 +46,12 @@ export function TerminalPane({
   const lastSeqRef = useRef<number>(0);
   const activeRunRef = useRef<string | null>(runId);
   const isRunningRef = useRef<boolean>(isRunning);
+  const connStatusRef = useRef<ConnectionStatus>(connectionStatus);
+  const hadOutputInRunRef = useRef<boolean>(false);
+  const wasRunningRef = useRef<boolean>(false);
   activeRunRef.current = runId;
   isRunningRef.current = isRunning;
+  connStatusRef.current = connectionStatus;
 
   // Mount xterm.js instance once with Termux / modern terminal ANSI 16-color palette
   useEffect(() => {
@@ -117,7 +121,7 @@ export function TerminalPane({
         return;
       }
       const currentRun = activeRunRef.current;
-      if (!currentRun || !isRunningRef.current) return;
+      if (!currentRun || !isRunningRef.current || connStatusRef.current !== 'connected') return;
       const cols = clamp(termRef.current.cols, MIN_TERMINAL_COLS, MAX_TERMINAL_COLS);
       const rows = clamp(termRef.current.rows, MIN_TERMINAL_ROWS, MAX_TERMINAL_ROWS);
       if (cols === lastSentCols && rows === lastSentRows) return;
@@ -173,6 +177,7 @@ export function TerminalPane({
         if (msg.runId !== activeRunRef.current) return;
         term.reset();
         if (msg.payload.data) {
+          hadOutputInRunRef.current = true;
           term.write(msg.payload.data);
         }
         lastSeqRef.current = msg.payload.throughSeq;
@@ -181,6 +186,9 @@ export function TerminalPane({
         if (msg.runId !== activeRunRef.current) return;
         if (msg.payload.outputSeq <= lastSeqRef.current) return;
         lastSeqRef.current = msg.payload.outputSeq;
+        if (msg.payload.data) {
+          hadOutputInRunRef.current = true;
+        }
         term.write(msg.payload.data);
       },
       onGap: (msg) => {
@@ -195,6 +203,8 @@ export function TerminalPane({
     });
 
     if (connectionStatus === 'connected' && runId && isRunning) {
+      wasRunningRef.current = true;
+      hadOutputInRunRef.current = false;
       lastSeqRef.current = 0;
       term.reset();
       sendCommand({
@@ -220,10 +230,18 @@ export function TerminalPane({
         }
       }
     } else if (!isRunning) {
-      term.reset();
-      term.writeln(
-        '\x1b[90m[Terminal stopped — press Start above to launch interactive session]\x1b[0m',
-      );
+      if (wasRunningRef.current && hadOutputInRunRef.current) {
+        // Preserve crash/exit scrollback so user can read why the session exited
+        term.writeln(
+          '\r\n\x1b[90m[Session exited — press Start above to launch a new session]\x1b[0m',
+        );
+      } else {
+        term.reset();
+        term.writeln(
+          '\x1b[90m[Terminal stopped — press Start above to launch interactive session]\x1b[0m',
+        );
+      }
+      wasRunningRef.current = false;
     }
 
     return () => {

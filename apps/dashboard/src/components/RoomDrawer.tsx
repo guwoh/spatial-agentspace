@@ -10,6 +10,7 @@ import {
   buildAgentStartupArgs,
   formatAgentCommandPreview,
   getModesForAdapter,
+  inferModeAndResumeFromArgs,
 } from '../utils/agentModes';
 import type {
   CommandWithoutEnvelope,
@@ -34,6 +35,7 @@ interface RoomDrawerProps {
   onRestart: (room: RoomState) => void;
   onPromptOption: (room: RoomState, option: string) => void;
   onRoomDeleted: (roomId: string) => void;
+  onRoomMovedFloor?: (floorKey: string) => void;
   sendCommand: (cmd: CommandWithoutEnvelope) => string | null;
   registerTerminalHandlers: (
     roomId: string,
@@ -55,6 +57,7 @@ export function RoomDrawer({
   onRestart,
   onPromptOption,
   onRoomDeleted,
+  onRoomMovedFloor,
   sendCommand,
   registerTerminalHandlers,
 }: RoomDrawerProps) {
@@ -68,14 +71,22 @@ export function RoomDrawer({
   );
   const [editTask, setEditTask] = useState(room.task.name ?? '');
   const [editFloorKey, setEditFloorKey] = useState<string>(getRoomFloorKey(room));
-  const [quickMode, setQuickMode] = useState('default');
-  const [quickResume, setQuickResume] = useState(false);
+  const initialMode = inferModeAndResumeFromArgs(room.adapter, room.launchArgs);
+  const [quickMode, setQuickMode] = useState(initialMode.mode);
+  const [quickResume, setQuickResume] = useState(initialMode.resumeLast);
   const [switchingMode, setSwitchingMode] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
+
+  const launchArgsKey = JSON.stringify(room.launchArgs ?? []);
+  useEffect(() => {
+    const inferred = inferModeAndResumeFromArgs(room.adapter, room.launchArgs);
+    setQuickMode(inferred.mode);
+    setQuickResume(inferred.resumeLast);
+  }, [room.roomId, room.adapter, launchArgsKey]);
 
   useEffect(() => {
     setEditing(false);
@@ -151,15 +162,28 @@ export function RoomDrawer({
     setSavingEdit(true);
     setMutationError(null);
     try {
-      const res = await updateRoom(room.roomId, {
-        name: trimmedName,
-        adapter: editAdapter,
-        floorKey: editFloorKey || null,
-        task: editTask.trim() ? editTask.trim() : null,
-      });
+      const payload: Parameters<typeof updateRoom>[1] = {};
+      if (trimmedName !== room.name) payload.name = trimmedName;
+      if (editAdapter !== room.adapter) payload.adapter = editAdapter;
+      const currentFloorKey = getRoomFloorKey(room);
+      if (editFloorKey && editFloorKey !== currentFloorKey) {
+        payload.floorKey = editFloorKey;
+      }
+      const nextTask = editTask.trim() ? editTask.trim() : null;
+      if (nextTask !== (room.task.name ?? null)) {
+        payload.task = nextTask;
+      }
+      if (Object.keys(payload).length === 0) {
+        setEditing(false);
+        return;
+      }
+      const res = await updateRoom(room.roomId, payload);
       if (!res.ok) {
         setMutationError(res.message || 'Failed to update room.');
         return;
+      }
+      if (payload.floorKey && onRoomMovedFloor) {
+        onRoomMovedFloor(payload.floorKey);
       }
       setEditing(false);
     } catch (err) {
@@ -255,7 +279,7 @@ export function RoomDrawer({
         <button
           type="button"
           onClick={() => onStart(room)}
-          disabled={isDisconnected || isRunning}
+          disabled={isDisconnected || isRunning || switchingMode}
           data-testid="btn-room-start"
         >
           Start
@@ -263,7 +287,7 @@ export function RoomDrawer({
         <button
           type="button"
           onClick={() => onStop(room)}
-          disabled={isDisconnected || !room.runId || !isRunning}
+          disabled={isDisconnected || !room.runId || !isRunning || switchingMode}
           data-testid="btn-room-stop"
         >
           Stop
@@ -271,7 +295,7 @@ export function RoomDrawer({
         <button
           type="button"
           onClick={() => onRestart(room)}
-          disabled={isDisconnected}
+          disabled={isDisconnected || switchingMode}
           data-testid="btn-room-restart"
         >
           Restart
@@ -279,11 +303,25 @@ export function RoomDrawer({
         <button
           type="button"
           onClick={() => {
-            setEditing((v) => !v);
+            setEditing((prev) => {
+              const next = !prev;
+              if (next) {
+                setEditName(room.name);
+                setEditAdapter(
+                  (DYNAMIC_ADAPTER_IDS.includes(room.adapter as DynamicAdapterId)
+                    ? room.adapter
+                    : 'shell') as DynamicAdapterId,
+                );
+                setEditTask(room.task.name ?? '');
+                setEditFloorKey(getRoomFloorKey(room));
+              }
+              return next;
+            });
             setConfirmingDelete(false);
             setMutationError(null);
           }}
-          disabled={isDisconnected}
+          disabled={isDisconnected || isRunning || switchingMode}
+          title={isRunning ? 'Stop room before editing name, adapter, or floor' : 'Edit room'}
           data-testid="btn-room-edit"
         >
           {editing ? 'Cancel Edit' : 'Edit'}
@@ -292,12 +330,12 @@ export function RoomDrawer({
           <button
             type="button"
             className="btn-danger-outline"
+            disabled={isDisconnected || switchingMode}
             onClick={() => {
               setConfirmingDelete(true);
               setEditing(false);
               setMutationError(null);
             }}
-            disabled={isDisconnected}
             data-testid="btn-room-delete"
           >
             Delete

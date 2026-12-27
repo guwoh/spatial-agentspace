@@ -28,6 +28,7 @@
     "test:p5:integration": "vitest run tests/integration/scheduler-ops-p5.test.ts",
     "test:vitest": "vitest run packages apps tests/integration",
     "test:e2e": "playwright test tests/e2e/spatial-office.spec.ts",
+    "qa:e2e": "node scripts/qa/full-e2e-qa.mjs",
     "test": "npm run test:vitest && npm run test:e2e",
     "start:demo": "node scripts/launch/start-demo.mjs",
     "stop:local": "node scripts/stop/stop.mjs",

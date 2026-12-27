@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   DYNAMIC_ADAPTER_IDS,
   type DevSpaceWorkspace,
@@ -53,16 +53,26 @@ export function CreateRoomModal({
   const [workspaces, setWorkspaces] = useState<DevSpaceWorkspace[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const floorsRef = useRef<FloorGroup[]>(floors);
+  floorsRef.current = floors;
+  const wasOpenRef = useRef(false);
 
-  useEffect(() => {
-    if (!isOpen) return;
+  useLayoutEffect(() => {
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!justOpened) return;
+
     setError(null);
-
+    const currentFloors = floorsRef.current;
     const matchedFloor = initialFloorKey
-      ? floors.find((f) => f.key === initialFloorKey)
+      ? currentFloors.find((f) => f.key === initialFloorKey)
       : initialCwd
-        ? floors.find((f) => f.cwd === initialCwd.trim() || f.key === initialCwd.trim())
-        : floors[0];
+        ? currentFloors.find(
+            (f) => f.cwd === initialCwd.trim() || f.key === initialCwd.trim(),
+          )
+        : undefined;
+    // If opened from Building View (no initialFloorKey/initialCwd), default to Auto ('')
+    // so choosing a 2F workspace places the room on 2F instead of forcing 1F!
     setTargetFloorKey(matchedFloor?.key ?? '');
 
     const rawDesiredCwd = initialCwd?.trim() || matchedFloor?.cwd?.trim() || '';
@@ -70,6 +80,20 @@ export function CreateRoomModal({
     if (isRealPath) {
       setCwd(rawDesiredCwd);
     }
+  }, [isOpen, initialFloorKey, initialCwd]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const currentFloors = floorsRef.current;
+    const matchedFloor = initialFloorKey
+      ? currentFloors.find((f) => f.key === initialFloorKey)
+      : initialCwd
+        ? currentFloors.find(
+            (f) => f.cwd === initialCwd.trim() || f.key === initialCwd.trim(),
+          )
+        : undefined;
+    const rawDesiredCwd = initialCwd?.trim() || matchedFloor?.cwd?.trim() || '';
+    const isRealPath = rawDesiredCwd.length > 0 && rawDesiredCwd !== 'default';
 
     let cancelled = false;
     void fetchDevSpaceWorkspaces()
@@ -90,7 +114,7 @@ export function CreateRoomModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, initialFloorKey, initialCwd, floors]);
+  }, [isOpen, initialFloorKey, initialCwd]);
 
   useEffect(() => {
     if (!isOpen) return;

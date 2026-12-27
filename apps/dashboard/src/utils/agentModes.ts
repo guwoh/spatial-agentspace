@@ -103,6 +103,33 @@ export function buildAgentStartupArgs(params: {
   return undefined;
 }
 
+/** Infer startup mode ID and resume flag from persisted launchArgs on RoomState. */
+export function inferModeAndResumeFromArgs(
+  adapter: string,
+  launchArgs?: string[],
+): { mode: string; resumeLast: boolean } {
+  const args = launchArgs ?? [];
+  const modes = getModesForAdapter(adapter);
+  let mode = 'default';
+  for (const m of modes) {
+    if (m.flags.length === 0) continue;
+    const allMatch = m.flags.every((flag, i) => {
+      const idx = args.indexOf(flag);
+      if (idx === -1) return false;
+      if (i === 0) return true;
+      return args[idx - 1] === m.flags[i - 1];
+    });
+    if (allMatch) {
+      mode = m.id;
+      break;
+    }
+  }
+  const resumeLast =
+    args.includes('--continue') ||
+    (args.includes('--resume') && args.includes('latest'));
+  return { mode, resumeLast };
+}
+
 /** Format a human-readable CLI preview string (e.g. `agy --mode auto --continue`). */
 export function formatAgentCommandPreview(
   adapter: string,

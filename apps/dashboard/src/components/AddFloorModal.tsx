@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DYNAMIC_ADAPTER_IDS,
   type DevSpaceWorkspace,
   type DynamicAdapterId,
   type RoomState,
 } from '@spatial-agentspace/protocol';
-import { createRoom, fetchDevSpaceWorkspaces } from '../api/hubApi';
+import {
+  createRoom,
+  fetchDevSpaceWorkspaces,
+  upsertPersistedFloor,
+} from '../api/hubApi';
 import {
   adapterSupportsResume,
   buildAgentStartupArgs,
@@ -51,9 +55,15 @@ export function AddFloorModal({
   const [workspaces, setWorkspaces] = useState<DevSpaceWorkspace[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const existingKeysRef = useRef<string[]>(existingFloorKeys);
+  existingKeysRef.current = existingFloorKeys;
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    const justOpened = isOpen && !wasOpenRef.current;
+    wasOpenRef.current = isOpen;
+    if (!justOpened) return;
+
     setError(null);
     let cancelled = false;
     void fetchDevSpaceWorkspaces()
@@ -62,7 +72,7 @@ export function AddFloorModal({
         setWorkspaces(list);
         setCwd((prev) => {
           if (prev.trim().length > 0) return prev;
-          const existingSet = new Set(existingFloorKeys);
+          const existingSet = new Set(existingKeysRef.current);
           const firstUnused = list.find(
             (w) => w.exists && !existingSet.has(normalizeFloorKey(w.path)),
           );
@@ -76,7 +86,7 @@ export function AddFloorModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, existingFloorKeys]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -95,8 +105,6 @@ export function AddFloorModal({
   const trimmedCwd = cwd.trim();
   const effectiveLabel = label.trim() || folderLabel(trimmedCwd);
   const defaultTerminalName = `${effectiveLabel} (${adapter})`;
-  const supportsResume =
-    adapter === 'agy' || adapter === 'agy-work' || adapter === 'claude';
   const existingKeySet = new Set(existingFloorKeys);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -109,6 +117,30 @@ export function AddFloorModal({
     setSubmitting(true);
     setError(null);
     try {
+      const baseKey = normalizeFloorKey(trimmedCwd);
+      let desiredFloorKey = baseKey;
+      if (existingKeySet.has(baseKey)) {
+        const slug =
+          effectiveLabel
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '')
+            .slice(0, 20) || 'floor';
+        const suffix = Math.random().toString(36).slice(2, 6);
+        desiredFloorKey = `floor-${slug}-${suffix}`;
+      }
+
+      // Validate & persist the floor in SQLite first (catches invalid/unauthorized paths cleanly)
+      const persisted = await upsertPersistedFloor(
+        trimmedCwd,
+        effectiveLabel,
+        desiredFloorKey,
+      );
+      const savedFloor = persisted.floors.find(
+        (f) => f.floorKey === persisted.floorKey,
+      );
+      const canonicalCwd = savedFloor?.cwd ?? trimmedCwd;
+
       let createdRoom: RoomState | undefined;
       if (withRoom) {
         const finalTerminalName = terminalName.trim() || defaultTerminalName;
@@ -121,7 +153,8 @@ export function AddFloorModal({
         const res = await createRoom({
           name: finalTerminalName,
           adapter,
-          cwd: trimmedCwd,
+          cwd: canonicalCwd,
+          floorKey: persisted.floorKey,
           ...(args ? { args } : {}),
           autoStart: true,
         });
@@ -132,7 +165,10 @@ export function AddFloorModal({
         createdRoom = res.room;
       }
 
-      onFloorAdded({ cwd: trimmedCwd, label: effectiveLabel }, createdRoom);
+      onFloorAdded(
+        { key: persisted.floorKey, cwd: canonicalCwd, label: effectiveLabel },
+        createdRoom,
+      );
       setCwd('');
       setLabel('');
       setTerminalName('');
@@ -297,7 +333,9 @@ export function AddFloorModal({
                     onChange={(e) => setResumeLast(e.target.checked)}
                     data-testid="add-floor-resume"
                   />
-                  <span>Resume / Continue (--continue)</span>
+                  <span>
+                    Resume / Continue ({adapter === 'gemini' ? '--resume latest' : '--continue'})
+                  </span>
                 </label>
               )}
             </>

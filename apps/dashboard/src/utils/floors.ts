@@ -1,8 +1,16 @@
 import type { RoomState } from '@spatial-agentspace/protocol';
 
 export interface CustomFloorSpec {
+  key?: string;
   cwd: string;
   label: string;
+}
+
+export function getFloorSpecKey(spec: CustomFloorSpec): string {
+  if (spec.key && spec.key.trim().length > 0) {
+    return normalizeFloorKey(spec.key);
+  }
+  return normalizeFloorKey(spec.cwd);
 }
 
 export interface FloorGroup {
@@ -48,13 +56,15 @@ export function loadCustomFloors(): CustomFloorSpec[] {
     const seen = new Set<string>();
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue;
-      const cwd = String((item as { cwd?: unknown }).cwd ?? '').trim();
+      const obj = item as { key?: unknown; cwd?: unknown; label?: unknown };
+      const cwd = String(obj.cwd ?? '').trim();
       if (!cwd) continue;
-      const key = normalizeFloorKey(cwd);
+      const rawKey = typeof obj.key === 'string' && obj.key.trim() ? obj.key.trim() : cwd;
+      const key = normalizeFloorKey(rawKey);
       if (seen.has(key)) continue;
       seen.add(key);
-      const label = String((item as { label?: unknown }).label ?? '').trim() || folderLabel(cwd);
-      out.push({ cwd, label });
+      const label = String(obj.label ?? '').trim() || folderLabel(cwd);
+      out.push({ key, cwd, label });
     }
     return out;
   } catch {
@@ -84,7 +94,7 @@ export function groupRoomsIntoFloors(
 
   // 1. Seed canonical floor order from persisted customFloors FIRST (so 1F, 2F, 3F NEVER swap when adding rooms!)
   for (const cf of customFloors) {
-    const key = normalizeFloorKey(cf.cwd);
+    const key = getFloorSpecKey(cf);
     if (map.has(key)) {
       const existing = map.get(key)!;
       if (cf.label.trim()) existing.label = cf.label.trim();

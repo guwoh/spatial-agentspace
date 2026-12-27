@@ -220,11 +220,27 @@ export class RealtimeGateway {
     });
 
     this.httpServer = http.createServer((req, res) => {
-      void this.handleHttpRequest(req, res);
+      void this.handleHttpRequest(req, res).catch((err) => {
+        if (!res.headersSent) {
+          this.sendJson(res, 500, {
+            ok: false,
+            code: 'INTERNAL_ERROR',
+            message: this.sanitizeMessage(
+              err instanceof Error ? err.message : 'Internal server error',
+            ),
+          });
+        } else {
+          res.end();
+        }
+      });
     });
 
     this.httpServer.on('upgrade', (req, socket, head) => {
-      this.handleWsUpgrade(req, socket, head);
+      try {
+        this.handleWsUpgrade(req, socket, head);
+      } catch {
+        this.rejectUpgrade(socket, 400, 'Bad Request');
+      }
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -410,7 +426,17 @@ export class RealtimeGateway {
     }
 
     const method = (req.method ?? 'GET').toUpperCase();
-    const url = new URL(req.url ?? '/', `http://${this.host}:${this.boundPort}`);
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', `http://${this.host}:${this.boundPort}`);
+    } catch {
+      this.sendJson(res, 400, {
+        ok: false,
+        code: 'INVALID_SCHEMA',
+        message: 'Malformed request URL',
+      });
+      return;
+    }
     const pathname = url.pathname;
 
     // Health endpoint (loopback + valid Host, no secrets)
@@ -475,7 +501,7 @@ export class RealtimeGateway {
 
     // Static dashboard serving (same-origin)
     if (method === 'GET' || method === 'HEAD') {
-      this.serveStaticAsset(pathname, method === 'HEAD', res);
+      this.serveStaticAsset(pathname, method === 'HEAD', req, res);
       return;
     }
 
@@ -541,16 +567,45 @@ export class RealtimeGateway {
         if (!body) return;
         const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
         const label = typeof body.label === 'string' ? body.label.trim() : '';
-        if (!cwd || !label || cwd.length > 1024 || label.length > 80) {
+        const explicitKey =
+          typeof body.floorKey === 'string' ? body.floorKey.trim() : undefined;
+        if (
+          !cwd ||
+          !label ||
+          cwd.length > 1024 ||
+          label.length > 80 ||
+          /[\x00-\x1f]/.test(cwd) ||
+          /[\x00-\x1f]/.test(label) ||
+          (explicitKey !== undefined &&
+            (explicitKey.length === 0 ||
+              explicitKey.length > 256 ||
+              /[\x00-\x1f]/.test(explicitKey)))
+        ) {
           this.sendJson(res, 400, {
             ok: false,
             code: 'INVALID_SCHEMA',
-            message: 'cwd (1..1024 chars) and label (1..80 chars) are required',
+            message: 'cwd (1..1024 chars), label (1..80 chars), and optional floorKey (1..256 chars) required',
           });
           return;
         }
-        const floors = this.engine.upsertFloor(cwd, label);
-        this.sendJson(res, 200, { ok: true, floors });
+        const outcome = this.engine.upsertFloor(cwd, label, explicitKey);
+        if (!outcome.ok) {
+          this.sendJson(
+            res,
+            outcome.code === 'UNAUTHORIZED' ? 403 : 400,
+            {
+              ok: false,
+              code: outcome.code,
+              message: this.sanitizeMessage(outcome.message),
+            },
+          );
+          return;
+        }
+        this.sendJson(res, 200, {
+          ok: true,
+          floorKey: outcome.floorKey,
+          floors: outcome.floors,
+        });
         return;
       }
       if (method === 'DELETE') {
@@ -583,6 +638,20 @@ export class RealtimeGateway {
       if (method === 'PATCH' || method === 'PUT') {
         const body = await this.parseJsonObjectOrSendError(req, res);
         if (!body) return;
+        const allowedKeys = new Set(['autoResumeOnBoot']);
+        const unknownKeys = Object.keys(body).filter((k) => !allowedKeys.has(k));
+        if (
+          unknownKeys.length > 0 ||
+          (body.autoResumeOnBoot !== undefined &&
+            typeof body.autoResumeOnBoot !== 'boolean')
+        ) {
+          this.sendJson(res, 400, {
+            ok: false,
+            code: 'INVALID_SCHEMA',
+            message: 'Invalid settings payload: expected optional boolean autoResumeOnBoot',
+          });
+          return;
+        }
         if (typeof body.autoResumeOnBoot === 'boolean') {
           this.engine.setAutoResumeOnBoot(body.autoResumeOnBoot);
         }
@@ -640,7 +709,17 @@ export class RealtimeGateway {
       return;
     }
 
-    const roomId = decodeURIComponent(roomMatch[1]!);
+    let roomId: string;
+    try {
+      roomId = decodeURIComponent(roomMatch[1]!);
+    } catch {
+      this.sendJson(res, 400, {
+        ok: false,
+        code: 'INVALID_SCHEMA',
+        message: 'Malformed room ID in URL',
+      });
+      return;
+    }
     const subPath = roomMatch[2] ?? '';
 
     if (method === 'GET' && subPath === '') {
@@ -1299,6 +1378,7 @@ export class RealtimeGateway {
   private serveStaticAsset(
     pathname: string,
     headOnly: boolean,
+    req: IncomingMessage,
     res: ServerResponse,
   ): void {
     if (!this.staticDir || !fs.existsSync(this.staticDir)) {
@@ -1347,8 +1427,12 @@ export class RealtimeGateway {
 
     // Issue SameSite=Strict HttpOnly session cookie when serving the HTML entrypoint
     if (ext === '.html') {
+      const hostHeader = (req.headers.host ?? '').toLowerCase();
+      const fwdProto = String(req.headers['x-forwarded-proto'] ?? '').toLowerCase();
+      const isHttps =
+        fwdProto === 'https' || hostHeader.includes('.ts.net');
       headers['Set-Cookie'] =
-        `${SESSION_COOKIE_NAME}=${encodeURIComponent(this.authToken)}; HttpOnly; SameSite=Strict; Path=/`;
+        `${SESSION_COOKIE_NAME}=${encodeURIComponent(this.authToken)}; HttpOnly; SameSite=Strict; Path=/${isHttps ? '; Secure' : ''}`;
     }
 
     const data = fs.readFileSync(filePath);

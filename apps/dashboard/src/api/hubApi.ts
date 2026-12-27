@@ -223,15 +223,21 @@ export async function fetchPersistedFloors(): Promise<PersistedFloorSpec[]> {
 export async function upsertPersistedFloor(
   cwd: string,
   label: string,
-): Promise<PersistedFloorSpec[]> {
-  const res = await requestJson<{ ok: true; floors: PersistedFloorSpec[] }>(
-    '/api/floors',
-    {
-      method: 'PUT',
-      body: JSON.stringify({ cwd, label }),
-    },
-  );
-  return res.floors;
+  floorKey?: string,
+): Promise<{ floorKey: string; floors: PersistedFloorSpec[] }> {
+  const res = await requestJson<{
+    ok: true;
+    floorKey: string;
+    floors: PersistedFloorSpec[];
+  }>('/api/floors', {
+    method: 'PUT',
+    body: JSON.stringify({
+      cwd,
+      label,
+      ...(floorKey ? { floorKey } : {}),
+    }),
+  });
+  return { floorKey: res.floorKey, floors: res.floors };
 }
 
 export async function deletePersistedFloor(

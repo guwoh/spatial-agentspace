@@ -39,6 +39,7 @@ export interface RoomInitConfig {
   position: Position;
   cwd?: string | null;
   floorKey?: string | null;
+  launchArgs?: string[];
   defaultProfileId?: string | null;
 }
 
@@ -90,6 +91,9 @@ export class RoomStateMachine {
         adapter: initial.adapter,
         ...(initial.cwd !== undefined ? { cwd: initial.cwd } : {}),
         ...(initial.floorKey !== undefined ? { floorKey: initial.floorKey } : {}),
+        ...(initial.launchArgs !== undefined
+          ? { launchArgs: [...initial.launchArgs] }
+          : {}),
         ...(initial.defaultProfileId !== undefined
           ? { defaultProfileId: initial.defaultProfileId }
           : {}),
@@ -518,6 +522,18 @@ export class RoomStateMachine {
   }
 
   /**
+   * Mark an active prompt (including UNKNOWN prompts with no structured options)
+   * as manually answered via raw terminal input so subsequent output resumes WORKING/IDLE.
+   */
+  markManualPromptAnswered(runId: string): boolean {
+    if (this.state.runId !== runId || !this.state.pendingInput) return false;
+    const promptId = this.state.pendingInput.id;
+    this.consumedPromptIds.add(promptId);
+    this.awaitingResumeAfterPromptId = promptId;
+    return true;
+  }
+
+  /**
    * Record debounced filesystem change activity in the room's workspace.
    * Clears stall suspicion if active.
    */
@@ -663,6 +679,7 @@ export class RoomStateMachine {
     adapter?: string;
     cwd?: string | null;
     floorKey?: string | null;
+    launchArgs?: string[];
     defaultProfileId?: string | null;
     position?: Position;
   }): StateTransitionRecord {
@@ -678,6 +695,12 @@ export class RoomStateMachine {
     }
     if (params.floorKey !== undefined && params.floorKey !== this.state.floorKey) {
       changes.floorKey = params.floorKey;
+    }
+    if (
+      params.launchArgs !== undefined &&
+      JSON.stringify(params.launchArgs) !== JSON.stringify(this.state.launchArgs ?? [])
+    ) {
+      changes.launchArgs = [...params.launchArgs];
     }
     if (
       params.defaultProfileId !== undefined &&
@@ -747,6 +770,9 @@ export class RoomStateMachine {
       ...(changes.adapter !== undefined ? { adapter: changes.adapter } : {}),
       ...(changes.cwd !== undefined ? { cwd: changes.cwd } : {}),
       ...(changes.floorKey !== undefined ? { floorKey: changes.floorKey } : {}),
+      ...(changes.launchArgs !== undefined
+        ? { launchArgs: [...changes.launchArgs] }
+        : {}),
       ...(changes.defaultProfileId !== undefined
         ? { defaultProfileId: changes.defaultProfileId }
         : {}),

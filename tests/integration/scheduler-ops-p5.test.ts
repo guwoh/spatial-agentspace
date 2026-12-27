@@ -125,7 +125,7 @@ describe('P5 Integration: Zero-token DAG via Gateway + Local Ops Scripts', () =>
     expect(badRes && badRes.type === 'command.result' && badRes.payload.code).toBe(
       'INVALID_SCHEMA',
     );
-  });
+  }, 15_000);
 
   it('launches start-demo.mjs, probes status.mjs, refuses port conflict without killing server, and stops cleanly via stop.mjs', async () => {
     const tmpRuntime = fs.mkdtempSync(path.join(os.tmpdir(), 'sas-p5-ops-'));

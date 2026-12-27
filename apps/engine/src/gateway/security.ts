@@ -33,19 +33,37 @@ export function timingSafeTokenEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function isTailscaleHttpsOrigin(normalized: string): boolean {
+const TAILSCALE_HOST_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net$/;
+
+function parseValidatedExtraOrigin(raw: string): {
+  origin: string;
+  host: string;
+  isTailscale: boolean;
+} | null {
+  const trimmed = raw.trim().toLowerCase().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  let parsed: URL;
   try {
-    const parsed = new URL(normalized);
-    return (
-      parsed.protocol === 'https:' &&
-      parsed.hostname.endsWith('.ts.net') &&
-      parsed.pathname === '/' &&
-      !parsed.search &&
-      !parsed.hash
-    );
+    parsed = new URL(trimmed);
   } catch {
-    return false;
+    return null;
   }
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.username || parsed.password) {
+    return null;
+  }
+  if (parsed.protocol === 'https:' && TAILSCALE_HOST_RE.test(parsed.hostname)) {
+    return { origin: parsed.origin, host: parsed.host, isTailscale: true };
+  }
+  if (
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '[::1]') &&
+    parsed.port !== ''
+  ) {
+    return { origin: parsed.origin, host: parsed.host, isTailscale: false };
+  }
+  return null;
 }
 
 export function buildAllowedHosts(
@@ -58,9 +76,8 @@ export function buildAllowedHosts(
     `[::1]:${boundPort}`,
   ]);
   for (const origin of extraAllowedOrigins) {
-    const normalized = origin.trim().toLowerCase().replace(/\/+$/, '');
-    if (isTailscaleHttpsOrigin(normalized)) {
-      const parsed = new URL(normalized);
+    const parsed = parseValidatedExtraOrigin(origin);
+    if (parsed?.isTailscale) {
       allowed.add(parsed.host);
     }
   }
@@ -94,14 +111,9 @@ export function buildAllowedOrigins(
     `http://[::1]:${boundPort}`,
   ]);
   for (const origin of extraAllowedOrigins) {
-    const normalized = origin.trim().toLowerCase().replace(/\/+$/, '');
-    if (
-      normalized.startsWith('http://127.0.0.1:') ||
-      normalized.startsWith('http://localhost:') ||
-      normalized.startsWith('http://[::1]:') ||
-      isTailscaleHttpsOrigin(normalized)
-    ) {
-      allowed.add(normalized);
+    const parsed = parseValidatedExtraOrigin(origin);
+    if (parsed) {
+      allowed.add(parsed.origin);
     }
   }
   return allowed;
@@ -158,7 +170,11 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
     const key = pair.slice(0, idx).trim();
     const val = pair.slice(idx + 1).trim();
     if (key) {
-      out[key] = decodeURIComponent(val);
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
     }
   }
   return out;
