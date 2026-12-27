@@ -10,7 +10,14 @@ import type {
 } from '@spatial-agentspace/protocol';
 import type { StateTransitionRecord } from '../state/room-state-machine.js';
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
+
+export interface PersistedFloorRow {
+  floorKey: string;
+  cwd: string;
+  label: string;
+  updatedAt: string;
+}
 
 export interface PersistedRunRow {
   runId: string;
@@ -214,6 +221,19 @@ export class EngineDatabase {
           updated_at TEXT NOT NULL,
           FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
         );
+
+        CREATE TABLE IF NOT EXISTS floors (
+          floor_key TEXT PRIMARY KEY,
+          cwd TEXT NOT NULL,
+          label TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
       `);
 
       this.db
@@ -331,6 +351,69 @@ export class EngineDatabase {
       roomId: r.room_id,
       profile: JSON.parse(r.profile_json) as AgentProfileConfig,
     }));
+  }
+
+  loadAllFloors(): PersistedFloorRow[] {
+    const rows = this.db
+      .prepare('SELECT floor_key, cwd, label, updated_at FROM floors ORDER BY updated_at ASC, floor_key ASC')
+      .all() as Array<{ floor_key: string; cwd: string; label: string; updated_at: string }>;
+    return rows.map((r) => ({
+      floorKey: r.floor_key,
+      cwd: r.cwd,
+      label: r.label,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  upsertFloor(
+    floorKey: string,
+    cwd: string,
+    label: string,
+    updatedAt: string = new Date().toISOString(),
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO floors (floor_key, cwd, label, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(floor_key) DO UPDATE SET
+           cwd = excluded.cwd,
+           label = excluded.label,
+           updated_at = excluded.updated_at`,
+      )
+      .run(floorKey, cwd, label, updatedAt);
+  }
+
+  deleteFloor(floorKey: string): boolean {
+    const res = this.db.prepare('DELETE FROM floors WHERE floor_key = ?').run(floorKey);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  getSetting<T>(key: string, fallback: T): T {
+    const row = this.db
+      .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(key) as { value_json?: string } | undefined;
+    if (!row?.value_json) return fallback;
+    try {
+      return JSON.parse(row.value_json) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  setSetting(
+    key: string,
+    value: unknown,
+    updatedAt: string = new Date().toISOString(),
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(key, JSON.stringify(value), updatedAt);
   }
 
   insertRun(run: {

@@ -528,6 +528,84 @@ export class RealtimeGateway {
       return;
     }
 
+    if (pathname === '/api/floors') {
+      if (method === 'GET') {
+        this.sendJson(res, 200, {
+          ok: true,
+          floors: this.engine.listFloors(),
+        });
+        return;
+      }
+      if (method === 'PUT' || method === 'POST') {
+        const body = await this.parseJsonObjectOrSendError(req, res);
+        if (!body) return;
+        const cwd = typeof body.cwd === 'string' ? body.cwd.trim() : '';
+        const label = typeof body.label === 'string' ? body.label.trim() : '';
+        if (!cwd || !label || cwd.length > 1024 || label.length > 80) {
+          this.sendJson(res, 400, {
+            ok: false,
+            code: 'INVALID_SCHEMA',
+            message: 'cwd (1..1024 chars) and label (1..80 chars) are required',
+          });
+          return;
+        }
+        const floors = this.engine.upsertFloor(cwd, label);
+        this.sendJson(res, 200, { ok: true, floors });
+        return;
+      }
+      if (method === 'DELETE') {
+        const key = url.searchParams.get('key')?.trim() ?? '';
+        if (!key) {
+          this.sendJson(res, 400, {
+            ok: false,
+            code: 'INVALID_SCHEMA',
+            message: 'key query parameter is required',
+          });
+          return;
+        }
+        const floors = this.engine.deleteFloor(key);
+        this.sendJson(res, 200, { ok: true, floors });
+        return;
+      }
+      this.sendJson(res, 405, { ok: false, code: 'UNSUPPORTED', message: 'Method not allowed' });
+      return;
+    }
+
+    if (pathname === '/api/settings') {
+      if (method === 'GET') {
+        this.sendJson(res, 200, {
+          ok: true,
+          autoResumeOnBoot: this.engine.getAutoResumeOnBoot(),
+          lastRunningRoomIds: this.engine.getLastRunningRoomIds(),
+        });
+        return;
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await this.parseJsonObjectOrSendError(req, res);
+        if (!body) return;
+        if (typeof body.autoResumeOnBoot === 'boolean') {
+          this.engine.setAutoResumeOnBoot(body.autoResumeOnBoot);
+        }
+        this.sendJson(res, 200, {
+          ok: true,
+          autoResumeOnBoot: this.engine.getAutoResumeOnBoot(),
+          lastRunningRoomIds: this.engine.getLastRunningRoomIds(),
+        });
+        return;
+      }
+      this.sendJson(res, 405, { ok: false, code: 'UNSUPPORTED', message: 'Method not allowed' });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/session/resume') {
+      const result = await this.engine.resumePreviousSession();
+      this.sendJson(res, 200, {
+        ok: true,
+        ...result,
+      });
+      return;
+    }
+
     if (pathname === '/api/ecosystem' || pathname.startsWith('/api/ecosystem/')) {
       await this.handleEcosystemApiRoute(method, pathname, url, req, res);
       return;

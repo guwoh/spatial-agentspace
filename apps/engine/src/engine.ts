@@ -30,7 +30,11 @@ import {
   type RoomState,
   type UpdateRoomRequest,
 } from '@spatial-agentspace/protocol';
-import { EngineDatabase, type BootRecoveryResult } from './database/engine-db.js';
+import {
+  EngineDatabase,
+  type BootRecoveryResult,
+  type PersistedFloorRow,
+} from './database/engine-db.js';
 import { WorkspaceWatcher } from './monitoring/workspace-watcher.js';
 import {
   PtyManager,
@@ -238,6 +242,101 @@ export class EngineCore {
     if (!this.allowedWorkspaceRoots.includes(resolved)) {
       this.allowedWorkspaceRoots.push(resolved);
     }
+  }
+
+  private normalizeFloorKey(cwd: string): string {
+    const trimmed = cwd.trim();
+    if (!trimmed) return 'default';
+    return trimmed.replace(/\/+$/, '') || '/';
+  }
+
+  listFloors(): PersistedFloorRow[] {
+    return this.db.loadAllFloors();
+  }
+
+  upsertFloor(cwd: string, label: string): PersistedFloorRow[] {
+    const cleanCwd = cwd.trim();
+    const floorKey = this.normalizeFloorKey(cleanCwd);
+    const cleanLabel = label.trim().slice(0, 80) || path.basename(cleanCwd) || 'Floor';
+    this.db.upsertFloor(floorKey, cleanCwd, cleanLabel, this.clock.nowIso());
+    return this.db.loadAllFloors();
+  }
+
+  deleteFloor(floorKey: string): PersistedFloorRow[] {
+    const cleanKey = this.normalizeFloorKey(floorKey);
+    this.db.deleteFloor(cleanKey);
+    return this.db.loadAllFloors();
+  }
+
+  getAutoResumeOnBoot(): boolean {
+    return this.db.getSetting<boolean>('auto_resume_on_boot', true);
+  }
+
+  setAutoResumeOnBoot(enabled: boolean): boolean {
+    const next = Boolean(enabled);
+    this.db.setSetting('auto_resume_on_boot', next, this.clock.nowIso());
+    return next;
+  }
+
+  getLastRunningRoomIds(): string[] {
+    const saved = this.db.getSetting<string[]>('last_running_room_ids', []);
+    const merged = new Set<string>([
+      ...(Array.isArray(saved) ? saved : []),
+      ...this.bootRecovery.interruptedRooms,
+    ]);
+    return Array.from(merged).filter((id) => this.rooms.has(id));
+  }
+
+  private persistRunningRoomState(roomId: string, isRunning: boolean): void {
+    if (this.shuttingDown) return;
+    const saved = this.db.getSetting<string[]>('last_running_room_ids', []);
+    const next = new Set<string>(Array.isArray(saved) ? saved : []);
+    if (isRunning) {
+      next.add(roomId);
+    } else {
+      next.delete(roomId);
+    }
+    this.db.setSetting(
+      'last_running_room_ids',
+      Array.from(next).filter((id) => this.rooms.has(id)),
+      this.clock.nowIso(),
+    );
+  }
+
+  async resumePreviousSession(): Promise<{
+    resumed: string[];
+    failed: Array<{ roomId: string; message: string }>;
+  }> {
+    const candidates = this.getLastRunningRoomIds();
+    const resumed: string[] = [];
+    const failed: Array<{ roomId: string; message: string }> = [];
+
+    for (const roomId of candidates) {
+      const rt = this.rooms.get(roomId);
+      if (!rt) continue;
+      const state = rt.machine.getState();
+      if (rt.machine.isRunActive() || this.ptyManager.get(roomId)) {
+        continue;
+      }
+      const profileId =
+        state.defaultProfileId ??
+        rt.activeProfileId ??
+        (roomId === 'room-001'
+          ? 'demo-shell'
+          : roomId === 'room-002'
+            ? 'demo-work'
+            : roomId === 'room-003'
+              ? 'demo-prompt'
+              : `dyn-${roomId}`);
+      const outcome = await this.startRoom({ roomId, profileId });
+      if (outcome.ok) {
+        resumed.push(roomId);
+      } else {
+        failed.push({ roomId, message: outcome.message });
+      }
+    }
+
+    return { resumed, failed };
   }
 
   private allocateGridPosition(): Position {
@@ -1054,6 +1153,7 @@ export class EngineCore {
     });
     rt.watcher = watcher;
     await watcher.start();
+    this.persistRunningRoomState(params.roomId, true);
 
     return {
       ok: true,
@@ -1112,6 +1212,7 @@ export class EngineCore {
 
     await session.stop(params.graceMs);
     await this.closeWatcher(rt);
+    this.persistRunningRoomState(params.roomId, false);
 
     return {
       ok: true,
@@ -1520,6 +1621,9 @@ export class EngineCore {
     });
 
     void this.closeWatcher(rt);
+    if (!this.shuttingDown) {
+      this.persistRunningRoomState(roomId, false);
+    }
   }
 
   private persistAndEmit(rt: RoomRuntime, record: StateTransitionRecord): void {

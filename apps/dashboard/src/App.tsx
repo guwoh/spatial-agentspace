@@ -9,7 +9,14 @@ import { AddFloorModal } from './components/AddFloorModal';
 import { AgentSpaceRegistryTab } from './components/AgentSpaceRegistryTab';
 import { DevSpaceMcpTab } from './components/DevSpaceMcpTab';
 import { MissionsSystemTab } from './components/MissionsSystemTab';
-import { deleteRoom } from './api/hubApi';
+import {
+  deletePersistedFloor,
+  deleteRoom,
+  fetchEngineSettings,
+  fetchPersistedFloors,
+  updateEngineSettings,
+  upsertPersistedFloor,
+} from './api/hubApi';
 import {
   groupRoomsIntoFloors,
   loadCustomFloors,
@@ -111,7 +118,74 @@ export function App() {
   const [savedRunningIds, setSavedRunningIds] = useState<string[]>(() =>
     readSavedStringList(SAVED_RUNNING_ROOMS_KEY),
   );
+  const [autoResumeOnBoot, setAutoResumeOnBoot] = useState<boolean>(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const migratedLocalFloorsRef = useRef(false);
+
+  // Sync custom floors & auto-resume settings from Engine SQLite (PC <-> Tablet sync!)
+  const syncFromEngine = useCallback(async () => {
+    try {
+      const [serverFloors, settings] = await Promise.all([
+        fetchPersistedFloors(),
+        fetchEngineSettings(),
+      ]);
+
+      setAutoResumeOnBoot(settings.autoResumeOnBoot);
+      if (settings.lastRunningRoomIds.length > 0) {
+        setSavedRunningIds(settings.lastRunningRoomIds);
+      }
+
+      if (serverFloors.length > 0) {
+        const specs: CustomFloorSpec[] = serverFloors.map((f) => ({
+          cwd: f.cwd,
+          label: f.label,
+        }));
+        setCustomFloors(specs);
+        saveCustomFloors(specs);
+        migratedLocalFloorsRef.current = true;
+      } else if (!migratedLocalFloorsRef.current) {
+        migratedLocalFloorsRef.current = true;
+        const localFloors = loadCustomFloors();
+        if (localFloors.length > 0) {
+          for (const lf of localFloors) {
+            try {
+              await upsertPersistedFloor(lf.cwd, lf.label);
+            } catch {
+              // ignore individual migration error
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: continue with cached localStorage values when offline
+    }
+  }, []);
+
+  useEffect(() => {
+    if (status !== 'connected') return;
+    void syncFromEngine();
+  }, [status, reconnectCount, syncFromEngine]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (status === 'connected') {
+        void syncFromEngine();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [status, syncFromEngine]);
+
+  const handleToggleAutoResume = useCallback(async () => {
+    const next = !autoResumeOnBoot;
+    setAutoResumeOnBoot(next);
+    try {
+      const updated = await updateEngineSettings({ autoResumeOnBoot: next });
+      setAutoResumeOnBoot(updated.autoResumeOnBoot);
+    } catch {
+      setAutoResumeOnBoot(!next);
+    }
+  }, [autoResumeOnBoot]);
 
   const floors = useMemo(
     () => groupRoomsIntoFloors(rooms, customFloors),
@@ -155,6 +229,7 @@ export function App() {
         saveCustomFloors(next);
         return next;
       });
+      void upsertPersistedFloor(spec.cwd, spec.label).catch(() => {});
       userSelectedFloorRef.current = true;
       setActiveFloorKey(key);
       if (createdRoom) {
@@ -189,6 +264,7 @@ export function App() {
         saveCustomFloors(next);
         return next;
       });
+      void deletePersistedFloor(floorKey).catch(() => {});
     },
     [floors, selectedRoomId],
   );
@@ -207,6 +283,7 @@ export function App() {
       saveCustomFloors(next);
       return next;
     });
+    void upsertPersistedFloor(floor.cwd, trimmed).catch(() => {});
   }, []);
 
   const openCreateModal = useCallback((initialCwd?: string) => {
@@ -560,6 +637,22 @@ export function App() {
           <span className="metric-chip metric-idle" data-testid="count-idle">
             Idle: <strong>{idleCount}</strong>
           </span>
+          {status === 'connected' && (
+            <button
+              type="button"
+              className={`btn-auto-resume ${autoResumeOnBoot ? 'on' : 'off'}`}
+              onClick={() => void handleToggleAutoResume()}
+              title={
+                autoResumeOnBoot
+                  ? 'Auto-Resume ON: Engine automatically restarts running rooms on next launch (click to disable)'
+                  : 'Auto-Resume OFF: Rooms stay stopped on Engine restart until you click Resume (click to enable)'
+              }
+              data-testid="btn-toggle-auto-resume"
+              data-enabled={autoResumeOnBoot ? 'true' : 'false'}
+            >
+              Auto-Resume: {autoResumeOnBoot ? 'ON' : 'OFF'}
+            </button>
+          )}
           {resumableRooms.length > 0 && status === 'connected' && (
             <button
               type="button"

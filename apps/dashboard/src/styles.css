@@ -224,6 +224,26 @@ body,
   background: rgba(59, 130, 246, 0.38);
 }
 
+.btn-auto-resume {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.btn-auto-resume.on {
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  color: #bbf7d0;
+}
+
+.btn-auto-resume.off {
+  background: rgba(100, 116, 139, 0.18);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  color: #94a3b8;
+}
+
 /* Narrow view switcher (hidden on desktop) */
 .narrow-tabs {
   display: none;

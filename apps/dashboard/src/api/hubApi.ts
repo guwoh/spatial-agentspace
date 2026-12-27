@@ -200,6 +200,71 @@ export function stopRoomHttp(
   );
 }
 
+export interface PersistedFloorSpec {
+  floorKey: string;
+  cwd: string;
+  label: string;
+  updatedAt: string;
+}
+
+export interface EngineSettingsResponse {
+  ok: true;
+  autoResumeOnBoot: boolean;
+  lastRunningRoomIds: string[];
+}
+
+export async function fetchPersistedFloors(): Promise<PersistedFloorSpec[]> {
+  const res = await requestJson<{ ok: true; floors: PersistedFloorSpec[] }>(
+    '/api/floors',
+  );
+  return res.floors;
+}
+
+export async function upsertPersistedFloor(
+  cwd: string,
+  label: string,
+): Promise<PersistedFloorSpec[]> {
+  const res = await requestJson<{ ok: true; floors: PersistedFloorSpec[] }>(
+    '/api/floors',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ cwd, label }),
+    },
+  );
+  return res.floors;
+}
+
+export async function deletePersistedFloor(
+  floorKey: string,
+): Promise<PersistedFloorSpec[]> {
+  const res = await requestJson<{ ok: true; floors: PersistedFloorSpec[] }>(
+    `/api/floors?key=${encodeURIComponent(floorKey)}`,
+    { method: 'DELETE' },
+  );
+  return res.floors;
+}
+
+export function fetchEngineSettings(): Promise<EngineSettingsResponse> {
+  return requestJson<EngineSettingsResponse>('/api/settings');
+}
+
+export function updateEngineSettings(patch: {
+  autoResumeOnBoot?: boolean;
+}): Promise<EngineSettingsResponse> {
+  return requestJson<EngineSettingsResponse>('/api/settings', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function resumePreviousSessionHttp(): Promise<{
+  ok: true;
+  resumed: string[];
+  failed: Array<{ roomId: string; message: string }>;
+}> {
+  return requestJson('/api/session/resume', { method: 'POST' });
+}
+
 export async function fetchEcosystemOverview(): Promise<EcosystemOverview> {
   const res = await requestJson<{ ok: true; overview: EcosystemOverview }>(
     '/api/ecosystem/overview',

@@ -31,6 +31,7 @@ export interface LaunchOptions {
   staticDir?: string;
   authToken?: string;
   autoStartDemo?: boolean;
+  autoResumePrevious?: boolean;
   resourcePolicy?: Partial<ResourcePolicy>;
 }
 
@@ -261,6 +262,13 @@ export async function startLocalServer(options: LaunchOptions = {}): Promise<{
     await engine.startRoom({ roomId: 'room-001', profileId: 'demo-shell' });
     await engine.startRoom({ roomId: 'room-002', profileId: 'demo-work' });
     await engine.startRoom({ roomId: 'room-003', profileId: 'demo-prompt' });
+  } else if (options.autoResumePrevious && engine.getAutoResumeOnBoot()) {
+    const resumeResult = await engine.resumePreviousSession();
+    if (resumeResult.resumed.length > 0) {
+      process.stdout.write(
+        `[spatial-agentspace] Auto-resumed ${resumeResult.resumed.length} room(s) from previous session\n`,
+      );
+    }
   }
 
   let closed = false;
@@ -291,7 +299,7 @@ const isDirectRun =
 
 if (isDirectRun) {
   const autoStartDemo = process.argv.includes('--demo');
-  startLocalServer({ autoStartDemo })
+  startLocalServer({ autoStartDemo, autoResumePrevious: !autoStartDemo })
     .then(({ address, shutdown }) => {
       // Never print raw auth token to stdout/logs
       process.stdout.write(
