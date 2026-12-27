@@ -1,0 +1,43 @@
+# Spatial AgentSpace v0.1 — Opt-in systemd --user Service Example
+#
+# IMPORTANT:
+# - This unit file is an EXAMPLE ONLY and is NOT installed or enabled by default.
+# - Runs under the user's normal account (never root), bound to 127.0.0.1 loopback only.
+# - Replace %h/.nvm/versions/node/v22.22.3/bin/node with your actual `which node` path
+#   and update WorkingDirectory if you cloned the repo to a different location.
+# - Never put raw API keys or credentials in this unit file.
+#
+# Opt-in installation instructions (see docs/RUNBOOK.md for full steps & rollback):
+#   mkdir -p ~/.config/systemd/user
+#   cp deployment/systemd/spatial-agentspace.service.example \
+#      ~/.config/systemd/user/spatial-agentspace.service
+#   systemctl --user daemon-reload
+#   systemctl --user start spatial-agentspace.service
+#   # Optional auto-start on user login:
+#   # systemctl --user enable spatial-agentspace.service
+
+[Unit]
+Description=Spatial AgentSpace v0.1 Local Loopback Engine & Dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/tools/spatial-agentspace
+Environment=NODE_ENV=production
+Environment=SAS_HOST=127.0.0.1
+Environment=SAS_PORT=47831
+Environment=SAS_RUNTIME_DIR=%h/Documents/tools/spatial-agentspace/runtime
+ExecStart=%h/.nvm/versions/node/v22.22.3/bin/node %h/Documents/tools/spatial-agentspace/scripts/launch/start-demo.mjs
+ExecStop=/bin/kill -SIGTERM $MAINPID
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=15
+MemoryHigh=512M
+MemoryMax=1G
+TasksMax=128
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

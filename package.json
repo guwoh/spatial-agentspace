@@ -1,0 +1,56 @@
+{
+  "name": "spatial-agentspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.22.3",
+    "npm": "12.2.1"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -b tsconfig.build.json && npm --workspace @spatial-agentspace/dashboard run build",
+    "build:backend": "tsc -b tsconfig.build.json",
+    "build:dashboard": "npm --workspace @spatial-agentspace/dashboard run build",
+    "typecheck": "tsc -b tsconfig.build.json && tsc --noEmit -p tsconfig.p0.json && npm --workspace @spatial-agentspace/dashboard run typecheck",
+    "test:protocol": "vitest run packages/protocol/tests",
+    "test:pty-smoke": "vitest run tests/integration/pty-smoke.test.ts",
+    "test:p1:unit": "vitest run packages/agent-sdk/tests packages/adapter-mock/tests apps/engine/tests/state-machine.test.ts apps/engine/tests/terminal-buffer.test.ts apps/engine/tests/database.test.ts",
+    "test:p1:integration": "vitest run tests/integration/engine-p1.test.ts",
+    "test:p2:unit": "vitest run apps/engine/tests/gateway.test.ts",
+    "test:p2:integration": "vitest run tests/integration/gateway-p2.test.ts",
+    "test:p4:unit": "vitest run packages/adapter-gemini/tests packages/adapter-claude/tests packages/adapter-codex/tests",
+    "test:p4:integration": "vitest run tests/integration/cli-adapters-p4.test.ts",
+    "test:p5:unit": "vitest run apps/engine/tests/resource-guard.test.ts apps/engine/tests/dag-scheduler.test.ts",
+    "test:p5:integration": "vitest run tests/integration/scheduler-ops-p5.test.ts",
+    "test:vitest": "vitest run packages apps tests/integration",
+    "test:e2e": "playwright test tests/e2e/spatial-office.spec.ts",
+    "test": "npm run test:vitest && npm run test:e2e",
+    "start:demo": "node scripts/launch/start-demo.mjs",
+    "stop:local": "node scripts/stop/stop.mjs",
+    "status:local": "node scripts/launch/status.mjs",
+    "doctor": "node scripts/doctor/doctor.mjs",
+    "check:p0": "node scripts/stage-checks/check-p0.mjs",
+    "check:p1": "node scripts/stage-checks/check-p1.mjs",
+    "check:p2": "node scripts/stage-checks/check-p2.mjs",
+    "check:p3": "node scripts/stage-checks/check-p3.mjs",
+    "check:p4": "node scripts/stage-checks/check-p4.mjs",
+    "check:p5": "node scripts/stage-checks/check-p5.mjs",
+    "check:p6": "node scripts/stage-checks/check-p6.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.20.8",
+    "node-pty": "1.1.0",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true,
+    "esbuild@0.28.2": true
+  }
+}

@@ -1,0 +1,338 @@
+import { useEffect, useState } from 'react';
+import {
+  DYNAMIC_ADAPTER_IDS,
+  type DevSpaceWorkspace,
+  type DynamicAdapterId,
+  type RoomState,
+} from '@spatial-agentspace/protocol';
+import { createRoom, fetchDevSpaceWorkspaces } from '../api/hubApi';
+import {
+  adapterSupportsResume,
+  buildAgentStartupArgs,
+  formatAgentCommandPreview,
+  getModesForAdapter,
+} from '../utils/agentModes';
+
+interface CreateRoomModalProps {
+  isOpen: boolean;
+  initialCwd?: string | null;
+  onClose: () => void;
+  onCreated: (room: RoomState) => void;
+}
+
+const ADAPTER_LABELS: Record<DynamicAdapterId, string> = {
+  agy: 'agy — Antigravity CLI (Personal)',
+  'agy-work': 'agy-work — Antigravity CLI (Work Profile)',
+  shell: 'terminal — Interactive Terminal (Termux / CMD style)',
+  gemini: 'gemini — Gemini CLI Agent',
+  claude: 'claude — Claude CLI Agent',
+  codex: 'codex — Codex CLI Agent',
+  mock: 'mock — Deterministic Fixture Agent',
+};
+
+export function CreateRoomModal({
+  isOpen,
+  initialCwd,
+  onClose,
+  onCreated,
+}: CreateRoomModalProps) {
+  const [name, setName] = useState('');
+  const [adapter, setAdapter] = useState<DynamicAdapterId>('agy-work');
+  const [startupMode, setStartupMode] = useState('default');
+  const [cwd, setCwd] = useState('');
+  const [task, setTask] = useState('');
+  const [autoStart, setAutoStart] = useState(true);
+  const [resumeLast, setResumeLast] = useState(false);
+  const [workspaces, setWorkspaces] = useState<DevSpaceWorkspace[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setError(null);
+    if (initialCwd && initialCwd.trim().length > 0) {
+      setCwd(initialCwd.trim());
+    }
+    let cancelled = false;
+    void fetchDevSpaceWorkspaces()
+      .then((list) => {
+        if (cancelled) return;
+        setWorkspaces(list);
+        if (!initialCwd || !initialCwd.trim()) {
+          setCwd((prev) => {
+            if (prev.trim().length > 0) return prev;
+            const firstExisting = list.find((w) => w.exists);
+            return firstExisting?.path ?? '';
+          });
+        }
+      })
+      .catch(() => {
+        // Non-fatal: user can type workspace path manually
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, initialCwd]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = name.trim();
+    const trimmedCwd = cwd.trim();
+    if (!trimmedName) {
+      setError('Room name is required.');
+      return;
+    }
+    if (!trimmedCwd) {
+      setError('Workspace path is required.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const trimmedTask = task.trim();
+      const args = buildAgentStartupArgs({
+        adapter,
+        mode: startupMode,
+        resumeLast,
+        task: trimmedTask,
+      });
+
+      const res = await createRoom({
+        name: trimmedName,
+        adapter,
+        cwd: trimmedCwd,
+        ...(trimmedTask ? { task: trimmedTask } : {}),
+        ...(args ? { args } : {}),
+        autoStart,
+      });
+      if (!res.ok || !res.room) {
+        setError(res.message || 'Failed to create room.');
+        return;
+      }
+      setName('');
+      setTask('');
+      onCreated(res.room);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create room.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="modal-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="create-room-title"
+        data-testid="create-room-modal"
+      >
+        <div className="modal-header">
+          <h2 id="create-room-title">Create Dynamic Room</h2>
+          <button
+            type="button"
+            className="drawer-close-btn"
+            onClick={onClose}
+            aria-label="Close create room modal"
+            data-testid="btn-close-create-modal"
+          >
+            ×
+          </button>
+        </div>
+
+        <form className="modal-form" onSubmit={handleSubmit}>
+          <label className="form-field">
+            <span>Room Name</span>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Research Shell or AgentSpace Worker"
+              maxLength={128}
+              required
+              autoFocus
+              data-testid="create-room-name"
+            />
+          </label>
+
+          <label className="form-field">
+            <span>Adapter</span>
+            <select
+              value={adapter}
+              onChange={(e) => {
+                setAdapter(e.target.value as DynamicAdapterId);
+                setStartupMode('default');
+              }}
+              data-testid="create-room-adapter"
+            >
+              {DYNAMIC_ADAPTER_IDS.map((id) => (
+                <option key={id} value={id}>
+                  {ADAPTER_LABELS[id]}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {getModesForAdapter(adapter).length > 0 && (
+            <label className="form-field">
+              <span>Startup Mode (CLI flags)</span>
+              <select
+                value={startupMode}
+                onChange={(e) => setStartupMode(e.target.value)}
+                data-testid="create-room-mode"
+              >
+                {getModesForAdapter(adapter).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <code className="cmd-preview" data-testid="create-room-cmd-preview">
+                $ {formatAgentCommandPreview(adapter, startupMode, resumeLast, task)}
+              </code>
+            </label>
+          )}
+
+          <label className="form-field">
+            <span>Workspace Folder (1-click select)</span>
+            <select
+              value={workspaces.some((w) => w.path === cwd) ? cwd : ''}
+              onChange={(e) => {
+                if (e.target.value) setCwd(e.target.value);
+              }}
+              data-testid="create-room-cwd-select"
+            >
+              <option value="">-- Choose a project folder or type path below --</option>
+              {workspaces
+                .filter((w) => w.exists)
+                .map((ws) => (
+                  <option key={ws.path} value={ws.path}>
+                    {ws.name} ({ws.path})
+                  </option>
+                ))}
+            </select>
+          </label>
+
+          <label className="form-field">
+            <span>Workspace Path (allowed root)</span>
+            <input
+              type="text"
+              value={cwd}
+              onChange={(e) => setCwd(e.target.value)}
+              placeholder="/path/to/allowed/workspace"
+              required
+              data-testid="create-room-cwd"
+            />
+          </label>
+
+          {workspaces.length > 0 && (
+            <div className="workspace-chips" aria-label="Quick-pick allowed workspaces">
+              <span className="chips-label">Quick Pick:</span>
+              <div className="chips-row">
+                {workspaces
+                  .filter((w) => w.exists)
+                  .slice(0, 6)
+                  .map((ws) => (
+                    <button
+                      key={ws.path}
+                      type="button"
+                      className={`chip-btn ${cwd === ws.path ? 'active' : ''}`}
+                      onClick={() => setCwd(ws.path)}
+                      title={ws.path}
+                    >
+                      {ws.name}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          <label className="form-field">
+            <span>Initial Task / Prompt (optional)</span>
+            <input
+              type="text"
+              value={task}
+              onChange={(e) => setTask(e.target.value)}
+              placeholder="Optional task label or initial CLI prompt"
+              maxLength={512}
+              data-testid="create-room-task"
+            />
+          </label>
+
+          {adapterSupportsResume(adapter) && (
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={resumeLast}
+                onChange={(e) => setResumeLast(e.target.checked)}
+                data-testid="create-room-resume"
+              />
+              <span>
+                Resume / Continue last conversation (
+                {adapter === 'gemini' ? '--resume latest' : '--continue'})
+              </span>
+            </label>
+          )}
+
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={autoStart}
+              onChange={(e) => setAutoStart(e.target.checked)}
+              data-testid="create-room-autostart"
+            />
+            <span>Auto-start PTY session immediately</span>
+          </label>
+
+          {error && (
+            <div className="inline-error" role="alert" data-testid="create-room-error">
+              {error}
+            </div>
+          )}
+
+          <div className="modal-actions">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={submitting}
+              data-testid="btn-cancel-create-room"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="btn-primary"
+              disabled={submitting}
+              data-testid="btn-submit-create-room"
+            >
+              {submitting ? 'Creating...' : 'Create Room'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
