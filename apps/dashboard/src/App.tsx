@@ -217,19 +217,38 @@ export function App() {
 
   const handleFloorAdded = useCallback(
     (spec: CustomFloorSpec, createdRoom?: RoomState) => {
-      const key = normalizeFloorKey(spec.cwd);
-      setCustomFloors((prev) => {
-        const existsIdx = prev.findIndex(
-          (cf) => normalizeFloorKey(cf.cwd) === key,
-        );
-        const next =
-          existsIdx >= 0
-            ? prev.map((cf, i) => (i === existsIdx ? spec : cf))
-            : [...prev, spec];
-        saveCustomFloors(next);
-        return next;
-      });
-      void upsertPersistedFloor(spec.cwd, spec.label).catch(() => {});
+      const canonicalSpec: CustomFloorSpec = {
+        cwd: createdRoom?.cwd || spec.cwd,
+        label: spec.label,
+      };
+      const key = normalizeFloorKey(canonicalSpec.cwd);
+      const snapshotBefore: CustomFloorSpec[] = [];
+      const seen = new Set<string>();
+      // Lock every pre-existing floor (1F, 2F...) in order BEFORE appending the new floor
+      for (const fl of floors) {
+        if (!seen.has(fl.key)) {
+          seen.add(fl.key);
+          snapshotBefore.push({ cwd: fl.cwd, label: fl.label });
+        }
+      }
+      const next: CustomFloorSpec[] = seen.has(key)
+        ? snapshotBefore.map((cf) =>
+            normalizeFloorKey(cf.cwd) === key ? canonicalSpec : cf,
+          )
+        : [...snapshotBefore, canonicalSpec];
+
+      setCustomFloors(next);
+      saveCustomFloors(next);
+      // Persist in exact order so SQLite rowid locks 1F, 2F, 3F permanently
+      void (async () => {
+        for (const item of next) {
+          try {
+            await upsertPersistedFloor(item.cwd, item.label);
+          } catch {
+            // ignore individual persistence failure
+          }
+        }
+      })();
       userSelectedFloorRef.current = true;
       setActiveFloorKey(key);
       if (createdRoom) {
@@ -237,7 +256,7 @@ export function App() {
         setSelectedRoomId(createdRoom.roomId);
       }
     },
-    [],
+    [floors],
   );
 
   const handleRemoveCustomFloor = useCallback(
@@ -269,27 +288,44 @@ export function App() {
     [floors, selectedRoomId],
   );
 
-  const handleRenameFloor = useCallback((floor: FloorGroup, nextLabel: string) => {
-    const trimmed = nextLabel.trim();
-    if (!trimmed) return;
-    setCustomFloors((prev) => {
+  const handleRenameFloor = useCallback(
+    (floor: FloorGroup, nextLabel: string) => {
+      const trimmed = nextLabel.trim();
+      if (!trimmed) return;
       const key = normalizeFloorKey(floor.cwd);
-      const exists = prev.some((cf) => normalizeFloorKey(cf.cwd) === key);
-      const next = exists
-        ? prev.map((cf) =>
-            normalizeFloorKey(cf.cwd) === key ? { ...cf, label: trimmed } : cf,
-          )
-        : [...prev, { cwd: floor.cwd, label: trimmed }];
+      const next: CustomFloorSpec[] = floors.map((fl) => ({
+        cwd: fl.cwd,
+        label: fl.key === key ? trimmed : fl.label,
+      }));
+      setCustomFloors(next);
       saveCustomFloors(next);
-      return next;
-    });
-    void upsertPersistedFloor(floor.cwd, trimmed).catch(() => {});
-  }, []);
+      void (async () => {
+        for (const item of next) {
+          try {
+            await upsertPersistedFloor(item.cwd, item.label);
+          } catch {
+            // ignore
+          }
+        }
+      })();
+    },
+    [floors],
+  );
 
-  const openCreateModal = useCallback((initialCwd?: string) => {
-    setCreateModalCwd(initialCwd ?? null);
-    setCreateModalOpen(true);
-  }, []);
+  const openCreateModal = useCallback(
+    (initialCwd?: string) => {
+      let resolvedCwd = initialCwd?.trim() || null;
+      if (!resolvedCwd && activeFloorKey !== 'BUILDING' && activeFloorKey !== 'ALL') {
+        const activeFl = floors.find((fl) => fl.key === activeFloorKey);
+        if (activeFl && activeFl.cwd && activeFl.cwd !== 'default') {
+          resolvedCwd = activeFl.cwd;
+        }
+      }
+      setCreateModalCwd(resolvedCwd);
+      setCreateModalOpen(true);
+    },
+    [activeFloorKey, floors],
+  );
 
   const handleSelectRoom = useCallback(
     (roomId: string) => {
@@ -829,6 +865,7 @@ export function App() {
       <CreateRoomModal
         isOpen={createModalOpen}
         initialCwd={createModalCwd}
+        floors={floors}
         onClose={() => setCreateModalOpen(false)}
         onCreated={handleLaunchedOrCreatedRoom}
       />

@@ -244,10 +244,23 @@ export class EngineCore {
     }
   }
 
-  private normalizeFloorKey(cwd: string): string {
+  private canonicalizeFloorCwd(cwd: string): string {
     const trimmed = cwd.trim();
-    if (!trimmed) return 'default';
+    if (!trimmed) return '';
+    try {
+      if (fs.existsSync(trimmed)) {
+        return fs.realpathSync(trimmed);
+      }
+    } catch {
+      // fall back to normalized string
+    }
     return trimmed.replace(/\/+$/, '') || '/';
+  }
+
+  private normalizeFloorKey(cwd: string): string {
+    const canonical = this.canonicalizeFloorCwd(cwd);
+    if (!canonical) return 'default';
+    return canonical.replace(/\/+$/, '') || '/';
   }
 
   listFloors(): PersistedFloorRow[] {
@@ -255,10 +268,10 @@ export class EngineCore {
   }
 
   upsertFloor(cwd: string, label: string): PersistedFloorRow[] {
-    const cleanCwd = cwd.trim();
+    const cleanCwd = this.canonicalizeFloorCwd(cwd);
     const floorKey = this.normalizeFloorKey(cleanCwd);
     const cleanLabel = label.trim().slice(0, 80) || path.basename(cleanCwd) || 'Floor';
-    this.db.upsertFloor(floorKey, cleanCwd, cleanLabel, this.clock.nowIso());
+    this.db.upsertFloor(floorKey, cleanCwd || cwd.trim(), cleanLabel, this.clock.nowIso());
     return this.db.loadAllFloors();
   }
 

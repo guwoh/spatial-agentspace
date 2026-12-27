@@ -355,7 +355,7 @@ export class EngineDatabase {
 
   loadAllFloors(): PersistedFloorRow[] {
     const rows = this.db
-      .prepare('SELECT floor_key, cwd, label, updated_at FROM floors ORDER BY updated_at ASC, floor_key ASC')
+      .prepare('SELECT floor_key, cwd, label, updated_at FROM floors ORDER BY rowid ASC')
       .all() as Array<{ floor_key: string; cwd: string; label: string; updated_at: string }>;
     return rows.map((r) => ({
       floorKey: r.floor_key,

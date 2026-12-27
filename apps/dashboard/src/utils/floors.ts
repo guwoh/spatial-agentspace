@@ -75,6 +75,26 @@ export function groupRoomsIntoFloors(
   const map = new Map<string, { cwd: string; label: string; rooms: RoomState[]; isCustom: boolean }>();
   const order: string[] = [];
 
+  // 1. Seed canonical floor order from persisted customFloors FIRST (so 1F, 2F, 3F NEVER swap when adding rooms!)
+  for (const cf of customFloors) {
+    const key = normalizeFloorKey(cf.cwd);
+    if (map.has(key)) {
+      const existing = map.get(key)!;
+      if (cf.label.trim()) existing.label = cf.label.trim();
+      continue;
+    }
+    map.set(key, {
+      cwd: cf.cwd,
+      label: cf.label.trim() || folderLabel(cf.cwd),
+      rooms: [],
+      isCustom: true,
+    });
+    order.push(key);
+  }
+
+  // 2. Group rooms into their matching floor; any brand-new cwd not yet in customFloors
+  //    is appended in deterministic cwd order (NEVER dependent on random roomId UUIDs!).
+  const extraKeys = new Set<string>();
   for (const room of rooms) {
     const key = normalizeFloorKey(room.cwd);
     let entry = map.get(key);
@@ -86,29 +106,17 @@ export function groupRoomsIntoFloors(
         isCustom: false,
       };
       map.set(key, entry);
-      order.push(key);
+      extraKeys.add(key);
     }
     entry.rooms.push(room);
   }
 
-  for (const cf of customFloors) {
-    const key = normalizeFloorKey(cf.cwd);
-    const existing = map.get(key);
-    if (existing) {
-      if (cf.label.trim()) {
-        existing.label = cf.label.trim();
-      }
-      existing.isCustom = true;
-    } else {
-      map.set(key, {
-        cwd: cf.cwd,
-        label: cf.label.trim() || folderLabel(cf.cwd),
-        rooms: [],
-        isCustom: true,
-      });
-      order.push(key);
-    }
-  }
+  const sortedExtras = Array.from(extraKeys).sort((a, b) => {
+    if (a === 'default') return -1;
+    if (b === 'default') return 1;
+    return a.localeCompare(b);
+  });
+  order.push(...sortedExtras);
 
   return order.map((key, idx) => {
     const entry = map.get(key)!;
