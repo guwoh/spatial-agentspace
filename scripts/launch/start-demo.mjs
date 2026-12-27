@@ -117,6 +117,7 @@ async function main() {
       port: opts.port,
       runtimeDir: opts.runtimeDir,
       autoStartDemo: opts.autoStartDemo,
+      autoResumePrevious: !opts.autoStartDemo,
     });
   } catch (err) {
     if (err && err.code === 'EADDRINUSE') {
