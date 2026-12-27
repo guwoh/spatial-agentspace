@@ -17,6 +17,7 @@ import type { FloorGroup } from '../utils/floors';
 
 interface CreateRoomModalProps {
   isOpen: boolean;
+  initialFloorKey?: string | null;
   initialCwd?: string | null;
   floors?: FloorGroup[];
   onClose: () => void;
@@ -35,6 +36,7 @@ const ADAPTER_LABELS: Record<DynamicAdapterId, string> = {
 
 export function CreateRoomModal({
   isOpen,
+  initialFloorKey,
   initialCwd,
   floors = [],
   onClose,
@@ -43,6 +45,7 @@ export function CreateRoomModal({
   const [name, setName] = useState('');
   const [adapter, setAdapter] = useState<DynamicAdapterId>('agy-work');
   const [startupMode, setStartupMode] = useState('default');
+  const [targetFloorKey, setTargetFloorKey] = useState<string>('');
   const [cwd, setCwd] = useState('');
   const [task, setTask] = useState('');
   const [autoStart, setAutoStart] = useState(true);
@@ -54,21 +57,30 @@ export function CreateRoomModal({
   useEffect(() => {
     if (!isOpen) return;
     setError(null);
-    const desiredCwd = initialCwd?.trim() ?? '';
-    if (desiredCwd.length > 0) {
-      setCwd(desiredCwd);
+
+    const matchedFloor = initialFloorKey
+      ? floors.find((f) => f.key === initialFloorKey)
+      : initialCwd
+        ? floors.find((f) => f.cwd === initialCwd.trim() || f.key === initialCwd.trim())
+        : floors[0];
+    setTargetFloorKey(matchedFloor?.key ?? '');
+
+    const rawDesiredCwd = initialCwd?.trim() || matchedFloor?.cwd?.trim() || '';
+    const isRealPath = rawDesiredCwd.length > 0 && rawDesiredCwd !== 'default';
+    if (isRealPath) {
+      setCwd(rawDesiredCwd);
     }
+
     let cancelled = false;
     void fetchDevSpaceWorkspaces()
       .then((list) => {
         if (cancelled) return;
         setWorkspaces(list);
-        if (!desiredCwd) {
+        if (!isRealPath) {
           setCwd((prev) => {
-            if (prev.trim().length > 0) return prev;
-            const firstFloorCwd = floors.find((f) => f.cwd && f.cwd !== 'default')?.cwd;
+            if (prev.trim().length > 0 && prev.trim() !== 'default') return prev;
             const firstExisting = list.find((w) => w.exists);
-            return firstFloorCwd ?? firstExisting?.path ?? '';
+            return firstExisting?.path ?? '';
           });
         }
       })
@@ -78,7 +90,7 @@ export function CreateRoomModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, initialCwd, floors]);
+  }, [isOpen, initialFloorKey, initialCwd, floors]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -122,6 +134,7 @@ export function CreateRoomModal({
         name: trimmedName,
         adapter,
         cwd: trimmedCwd,
+        ...(targetFloorKey ? { floorKey: targetFloorKey } : {}),
         ...(trimmedTask ? { task: trimmedTask } : {}),
         ...(args ? { args } : {}),
         autoStart,
@@ -222,42 +235,48 @@ export function CreateRoomModal({
             </label>
           )}
 
+          {floors.length > 0 && (
+            <label className="form-field">
+              <span>Target Floor (Tầng đặt phòng)</span>
+              <select
+                value={targetFloorKey}
+                onChange={(e) => {
+                  const nextKey = e.target.value;
+                  setTargetFloorKey(nextKey);
+                  const fl = floors.find((f) => f.key === nextKey);
+                  if (fl && fl.cwd && fl.cwd !== 'default') {
+                    setCwd(fl.cwd);
+                  }
+                }}
+                data-testid="create-room-floor-select"
+              >
+                {floors.map((fl) => (
+                  <option key={`target-fl-${fl.key}`} value={fl.key}>
+                    {fl.floorNumber}F · {fl.label}
+                  </option>
+                ))}
+                <option value="">(Auto — match Workspace Path)</option>
+              </select>
+            </label>
+          )}
+
           <label className="form-field">
-            <span>Target Floor / Workspace Folder (1-click select)</span>
+            <span>Workspace Folder (1-click select)</span>
             <select
-              value={
-                floors.some((f) => f.cwd === cwd) || workspaces.some((w) => w.path === cwd)
-                  ? cwd
-                  : ''
-              }
+              value={workspaces.some((w) => w.path === cwd) ? cwd : ''}
               onChange={(e) => {
                 if (e.target.value) setCwd(e.target.value);
               }}
               data-testid="create-room-cwd-select"
             >
-              <option value="">-- Choose a floor / project folder or type path below --</option>
-              {floors.filter((f) => f.cwd && f.cwd !== 'default').length > 0 && (
-                <optgroup label="Building Floors">
-                  {floors
-                    .filter((f) => f.cwd && f.cwd !== 'default')
-                    .map((fl) => (
-                      <option key={`fl-${fl.key}`} value={fl.cwd}>
-                        {fl.floorNumber}F · {fl.label} ({fl.cwd})
-                      </option>
-                    ))}
-                </optgroup>
-              )}
-              <optgroup label="Allowed Workspaces">
-                {workspaces
-                  .filter(
-                    (w) => w.exists && !floors.some((fl) => fl.cwd === w.path),
-                  )
-                  .map((ws) => (
-                    <option key={ws.path} value={ws.path}>
-                      {ws.name} ({ws.path})
-                    </option>
-                  ))}
-              </optgroup>
+              <option value="">-- Choose a project folder or type path below --</option>
+              {workspaces
+                .filter((w) => w.exists)
+                .map((ws) => (
+                  <option key={ws.path} value={ws.path}>
+                    {ws.name} ({ws.path})
+                  </option>
+                ))}
             </select>
           </label>
 

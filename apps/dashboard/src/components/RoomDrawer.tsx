@@ -17,10 +17,12 @@ import type {
   TerminalEventHandlers,
 } from '../hooks/useEngineConnection';
 import { TerminalPane } from '../terminal/TerminalPane';
+import { getRoomFloorKey, type FloorGroup } from '../utils/floors';
 import { getStatusMeta, formatElapsed, formatShortTime } from '../utils/format';
 
 interface RoomDrawerProps {
   room: RoomState;
+  floors?: FloorGroup[];
   connectionStatus: ConnectionStatus;
   reconnectCount: number;
   nowMs: number;
@@ -41,6 +43,7 @@ interface RoomDrawerProps {
 
 export function RoomDrawer({
   room,
+  floors = [],
   connectionStatus,
   reconnectCount,
   nowMs,
@@ -64,6 +67,7 @@ export function RoomDrawer({
       : 'shell') as DynamicAdapterId,
   );
   const [editTask, setEditTask] = useState(room.task.name ?? '');
+  const [editFloorKey, setEditFloorKey] = useState<string>(getRoomFloorKey(room));
   const [quickMode, setQuickMode] = useState('default');
   const [quickResume, setQuickResume] = useState(false);
   const [switchingMode, setSwitchingMode] = useState(false);
@@ -84,6 +88,7 @@ export function RoomDrawer({
         : 'shell') as DynamicAdapterId,
     );
     setEditTask(room.task.name ?? '');
+    setEditFloorKey(getRoomFloorKey(room));
   }, [room.roomId]);
 
   const meta = getStatusMeta(room.status);
@@ -149,6 +154,7 @@ export function RoomDrawer({
       const res = await updateRoom(room.roomId, {
         name: trimmedName,
         adapter: editAdapter,
+        floorKey: editFloorKey || null,
         task: editTask.trim() ? editTask.trim() : null,
       });
       if (!res.ok) {
@@ -415,6 +421,22 @@ export function RoomDrawer({
                 data-testid="edit-room-task"
               />
             </label>
+            {floors.length > 0 && (
+              <label>
+                <span>Floor</span>
+                <select
+                  value={editFloorKey}
+                  onChange={(e) => setEditFloorKey(e.target.value)}
+                  data-testid="edit-room-floor"
+                >
+                  {floors.map((fl) => (
+                    <option key={fl.key} value={fl.key}>
+                      {fl.floorNumber}F · {fl.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button
               type="submit"
               className="btn-primary"

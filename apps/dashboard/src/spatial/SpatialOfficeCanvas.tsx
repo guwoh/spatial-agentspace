@@ -32,7 +32,7 @@ interface SpatialOfficeCanvasProps {
   activeFloorKey?: string; // 'BUILDING' (all stacked floors) or a specific floor.key
   onSelectFloor?: (floorKey: string) => void;
   onAddFloor?: () => void;
-  onAddRoomToFloor?: (cwd: string) => void;
+  onAddRoomToFloor?: (cwd: string, floorKey?: string) => void;
 }
 
 type RoomTheme = 'studio' | 'lab' | 'lounge' | 'command';
@@ -4043,7 +4043,7 @@ export function SpatialOfficeCanvas({
             <button
               type="button"
               className="floor-btn floor-btn-add"
-              onClick={() => onAddRoomToFloor(focusedFloor.cwd)}
+              onClick={() => onAddRoomToFloor(focusedFloor.cwd, focusedFloor.key)}
               title={`Add a terminal to ${focusedFloor.floorNumber}F · ${focusedFloor.label}`}
               data-testid="btn-add-floor-terminal"
             >

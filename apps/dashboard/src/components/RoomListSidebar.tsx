@@ -10,7 +10,7 @@ interface RoomListSidebarProps {
   selectedRoomId: string | null;
   onSelectRoom: (roomId: string) => void;
   onSelectFloor: (floorKey: string) => void;
-  onOpenCreateRoom: (initialCwd?: string) => void;
+  onOpenCreateRoom: (initialCwd?: string, initialFloorKey?: string) => void;
   onOpenAddFloor: () => void;
   onRenameFloor?: (floor: FloorGroup, nextLabel: string) => void;
   onRemoveCustomFloor?: (floorKey: string) => void;
@@ -181,7 +181,7 @@ export function RoomListSidebar({
               <button
                 type="button"
                 className="floor-add-btn"
-                onClick={() => onOpenCreateRoom(floor.cwd)}
+                onClick={() => onOpenCreateRoom(floor.cwd, floor.key)}
                 title={`Add terminal to ${floor.floorNumber}F (${floor.label})`}
               >
                 +

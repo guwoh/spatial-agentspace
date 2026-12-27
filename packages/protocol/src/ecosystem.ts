@@ -30,6 +30,7 @@ export const CreateRoomRequestSchema = Type.Object(
     name: BoundedNameSchema,
     adapter: DynamicAdapterSchema,
     cwd: Type.String({ minLength: 1, maxLength: 1024 }),
+    floorKey: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
     args: Type.Optional(
       Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32 }),
     ),
@@ -46,6 +47,7 @@ export const UpdateRoomRequestSchema = Type.Object(
     name: Type.Optional(BoundedNameSchema),
     adapter: Type.Optional(DynamicAdapterSchema),
     cwd: Type.Optional(Type.String({ minLength: 1, maxLength: 1024 })),
+    floorKey: Type.Optional(NullableString(1024)),
     args: Type.Optional(
       Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32 }),
     ),

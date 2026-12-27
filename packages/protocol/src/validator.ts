@@ -131,6 +131,7 @@ export function applyRoomPatch(
   if (changes.name !== undefined) next.name = changes.name;
   if (changes.adapter !== undefined) next.adapter = changes.adapter;
   if (changes.cwd !== undefined) next.cwd = changes.cwd;
+  if (changes.floorKey !== undefined) next.floorKey = changes.floorKey;
   if (changes.defaultProfileId !== undefined) {
     next.defaultProfileId = changes.defaultProfileId;
   }

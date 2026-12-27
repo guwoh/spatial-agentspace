@@ -24,6 +24,13 @@ export function normalizeFloorKey(cwd: string | null | undefined): string {
   return cleaned || 'default';
 }
 
+export function getRoomFloorKey(room: RoomState): string {
+  if (room.floorKey && room.floorKey.trim().length > 0) {
+    return normalizeFloorKey(room.floorKey);
+  }
+  return normalizeFloorKey(room.cwd);
+}
+
 export function folderLabel(cwd: string): string {
   const cleaned = cwd.replace(/\/+$/, '');
   if (!cleaned) return 'Workspace';
@@ -96,7 +103,7 @@ export function groupRoomsIntoFloors(
   //    is appended in deterministic cwd order (NEVER dependent on random roomId UUIDs!).
   const extraKeys = new Set<string>();
   for (const room of rooms) {
-    const key = normalizeFloorKey(room.cwd);
+    const key = getRoomFloorKey(room);
     let entry = map.get(key);
     if (!entry) {
       entry = {

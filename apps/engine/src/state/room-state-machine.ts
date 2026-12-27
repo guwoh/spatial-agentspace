@@ -38,6 +38,7 @@ export interface RoomInitConfig {
   adapter: string;
   position: Position;
   cwd?: string | null;
+  floorKey?: string | null;
   defaultProfileId?: string | null;
 }
 
@@ -88,6 +89,7 @@ export class RoomStateMachine {
         name: initial.name,
         adapter: initial.adapter,
         ...(initial.cwd !== undefined ? { cwd: initial.cwd } : {}),
+        ...(initial.floorKey !== undefined ? { floorKey: initial.floorKey } : {}),
         ...(initial.defaultProfileId !== undefined
           ? { defaultProfileId: initial.defaultProfileId }
           : {}),
@@ -660,6 +662,7 @@ export class RoomStateMachine {
     name?: string;
     adapter?: string;
     cwd?: string | null;
+    floorKey?: string | null;
     defaultProfileId?: string | null;
     position?: Position;
   }): StateTransitionRecord {
@@ -672,6 +675,9 @@ export class RoomStateMachine {
     }
     if (params.cwd !== undefined && params.cwd !== this.state.cwd) {
       changes.cwd = params.cwd;
+    }
+    if (params.floorKey !== undefined && params.floorKey !== this.state.floorKey) {
+      changes.floorKey = params.floorKey;
     }
     if (
       params.defaultProfileId !== undefined &&
@@ -740,6 +746,7 @@ export class RoomStateMachine {
       ...(changes.name !== undefined ? { name: changes.name } : {}),
       ...(changes.adapter !== undefined ? { adapter: changes.adapter } : {}),
       ...(changes.cwd !== undefined ? { cwd: changes.cwd } : {}),
+      ...(changes.floorKey !== undefined ? { floorKey: changes.floorKey } : {}),
       ...(changes.defaultProfileId !== undefined
         ? { defaultProfileId: changes.defaultProfileId }
         : {}),

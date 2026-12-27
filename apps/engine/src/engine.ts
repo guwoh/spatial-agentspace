@@ -727,6 +727,9 @@ export class EngineCore {
         name: params.name,
         adapter: params.adapter,
         cwd: safeCwd,
+        ...(params.floorKey !== undefined
+          ? { floorKey: this.normalizeFloorKey(params.floorKey) }
+          : {}),
         defaultProfileId: profile.profileId,
         position,
       },
@@ -872,6 +875,14 @@ export class EngineCore {
       ...(params.name !== undefined ? { name: params.name } : {}),
       ...(params.adapter !== undefined ? { adapter: params.adapter } : {}),
       ...(params.cwd !== undefined ? { cwd: safeCwd } : {}),
+      ...(params.floorKey !== undefined
+        ? {
+            floorKey:
+              params.floorKey === null
+                ? null
+                : this.normalizeFloorKey(params.floorKey),
+          }
+        : {}),
       ...(nextProfileId !== null ? { defaultProfileId: nextProfileId } : {}),
       ...(params.position !== undefined ? { position: params.position } : {}),
     });

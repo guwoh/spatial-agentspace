@@ -18,6 +18,7 @@ import {
   upsertPersistedFloor,
 } from './api/hubApi';
 import {
+  getRoomFloorKey,
   groupRoomsIntoFloors,
   loadCustomFloors,
   normalizeFloorKey,
@@ -95,6 +96,7 @@ export function App() {
   const [narrowView, setNarrowView] = useState<'office' | 'list'>('office');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [createModalCwd, setCreateModalCwd] = useState<string | null>(null);
+  const [createModalFloorKey, setCreateModalFloorKey] = useState<string | null>(null);
   const [addFloorModalOpen, setAddFloorModalOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
@@ -313,14 +315,22 @@ export function App() {
   );
 
   const openCreateModal = useCallback(
-    (initialCwd?: string) => {
+    (initialCwd?: string, initialFloorKey?: string) => {
+      let resolvedFloorKey = initialFloorKey?.trim() || null;
       let resolvedCwd = initialCwd?.trim() || null;
-      if (!resolvedCwd && activeFloorKey !== 'BUILDING' && activeFloorKey !== 'ALL') {
+      if (!resolvedFloorKey && activeFloorKey !== 'BUILDING' && activeFloorKey !== 'ALL') {
         const activeFl = floors.find((fl) => fl.key === activeFloorKey);
-        if (activeFl && activeFl.cwd && activeFl.cwd !== 'default') {
-          resolvedCwd = activeFl.cwd;
+        if (activeFl) {
+          resolvedFloorKey = activeFl.key;
+          if (!resolvedCwd && activeFl.cwd && activeFl.cwd !== 'default') {
+            resolvedCwd = activeFl.cwd;
+          }
         }
       }
+      if (resolvedCwd === 'default') {
+        resolvedCwd = null;
+      }
+      setCreateModalFloorKey(resolvedFloorKey);
       setCreateModalCwd(resolvedCwd);
       setCreateModalOpen(true);
     },
@@ -332,7 +342,7 @@ export function App() {
       setSelectedRoomId(roomId);
       const target = rooms.find((r) => r.roomId === roomId);
       if (target) {
-        const floorKey = normalizeFloorKey(target.cwd ?? '');
+        const floorKey = getRoomFloorKey(target);
         if (activeFloorKey !== 'BUILDING' && floorKey !== activeFloorKey) {
           userSelectedFloorRef.current = true;
           setActiveFloorKey(floorKey);
@@ -558,7 +568,7 @@ export function App() {
 
   const handleLaunchedOrCreatedRoom = (room: RoomState) => {
     setActiveTab('office');
-    const floorKey = normalizeFloorKey(room.cwd ?? '');
+    const floorKey = getRoomFloorKey(room);
     userSelectedFloorRef.current = true;
     setActiveFloorKey(floorKey);
     setSelectedRoomId(room.roomId);
@@ -802,7 +812,7 @@ export function App() {
                 activeFloorKey={activeFloorKey}
                 onSelectFloor={handleSelectFloor}
                 onAddFloor={() => setAddFloorModalOpen(true)}
-                onAddRoomToFloor={(cwd) => openCreateModal(cwd)}
+                onAddRoomToFloor={(cwd, floorKey) => openCreateModal(cwd, floorKey)}
               />
             </main>
 
@@ -829,6 +839,7 @@ export function App() {
                 />
                 <RoomDrawer
                   room={selectedRoom}
+                  floors={floors}
                   connectionStatus={status}
                   reconnectCount={reconnectCount}
                   nowMs={nowMs}
@@ -864,6 +875,7 @@ export function App() {
 
       <CreateRoomModal
         isOpen={createModalOpen}
+        initialFloorKey={createModalFloorKey}
         initialCwd={createModalCwd}
         floors={floors}
         onClose={() => setCreateModalOpen(false)}
