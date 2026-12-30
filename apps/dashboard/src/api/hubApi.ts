@@ -189,13 +189,16 @@ export function deleteRoom(roomId: string): Promise<RoomDeleteResponse> {
 export function stopRoomHttp(
   roomId: string,
   runId: string,
-  expectedVersion: number,
+  expectedVersion?: number,
 ): Promise<RoomMutationResponse> {
   return requestJson<RoomMutationResponse>(
     `/api/rooms/${encodeURIComponent(roomId)}/stop`,
     {
       method: 'POST',
-      body: JSON.stringify({ runId, expectedVersion }),
+      body: JSON.stringify({
+        runId,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      }),
     },
   );
 }

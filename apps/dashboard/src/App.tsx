@@ -667,7 +667,9 @@ export function App() {
   };
 
   return (
-    <div className={`app-shell ${selectedRoom && activeTab === 'office' ? 'has-drawer' : 'overview-mode'}`}>
+    <div
+      className={`app-shell ${selectedRoom && activeTab === 'office' ? 'has-drawer' : 'overview-mode'} ${drawerFullscreen && selectedRoom && activeTab === 'office' ? 'app-fullscreen-terminal' : ''}`}
+    >
       <header className="top-bar">
         <div className="top-bar-left">
           {activeTab === 'office' && (
